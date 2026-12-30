@@ -5,6 +5,7 @@ import {
   ArrowRight,
   Eye,
   Loader2,
+  MessageSquareText,
   RefreshCw,
   Search,
   ShieldCheck,
@@ -18,6 +19,7 @@ import {
   StatusPill,
 } from "@/components/design-system";
 import { DocumentViewerDialog } from "@/components/workspace/document-viewer-dialog";
+import { buildFindingAssistantQuestion } from "@/lib/workspace/contextual-assistant";
 import { getBrowserEdgeClient } from "@/lib/api/browser-edge-client";
 import type {
   UserReviewStatus,
@@ -53,6 +55,7 @@ interface SmartFixCenterProps {
   hasConfirmedRequirements: boolean;
   onRefresh: () => void;
   onNavigateTab?: (tab: "checklist" | "analysis") => void;
+  onAskAi?: (question: string) => void;
 }
 
 export function SmartFixCenter({
@@ -63,6 +66,7 @@ export function SmartFixCenter({
   hasConfirmedRequirements,
   onRefresh,
   onNavigateTab,
+  onAskAi,
 }: SmartFixCenterProps) {
   const replaceInputRef = React.useRef<HTMLInputElement>(null);
   const inFlightRef = React.useRef(false);
@@ -750,6 +754,30 @@ export function SmartFixCenter({
                               className="inline-flex h-8 items-center rounded-lg border border-success-border bg-success-bg px-3 text-xs font-semibold text-success ss-transition hover:bg-card disabled:opacity-50"
                             >
                               Mark resolved
+                            </button>
+                          ) : null}
+
+                          {onAskAi ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onAskAi(
+                                  buildFindingAssistantQuestion({
+                                    findingType: finding.finding_type,
+                                    findingLabel:
+                                      FINDING_CATEGORY_LABELS[
+                                        finding.finding_type
+                                      ] ?? finding.finding_type,
+                                  }),
+                                )
+                              }
+                              className="inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-electric ss-transition hover:bg-electric-wash"
+                            >
+                              <MessageSquareText
+                                className="size-3.5"
+                                aria-hidden="true"
+                              />
+                              Ask AI for help
                             </button>
                           ) : null}
                         </div>

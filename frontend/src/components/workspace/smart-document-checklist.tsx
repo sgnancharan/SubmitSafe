@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ExternalLink,
   FileText,
+  MessageSquareText,
   Play,
   RefreshCw,
   Search,
@@ -37,7 +38,12 @@ import {
   formatFileSize,
   validateDocumentFileForUpload,
 } from "@/lib/workspace/document-helpers";
+import { buildDocumentAssistantQuestion } from "@/lib/workspace/contextual-assistant";
 import type { JourneyStateResult } from "@/lib/workspace/journey-state";
+import {
+  formatOperationErrorFeedback,
+  type OperationFeedbackItem,
+} from "@/lib/workspace/operation-feedback";
 import { uploadDocumentDirectToStorage } from "@/lib/workspace/storage-upload";
 
 type ChecklistFilter = "all" | "missing" | "needs_action" | "ready";
@@ -58,6 +64,10 @@ interface SmartDocumentChecklistProps {
     tab: "documents" | "requirements" | "analysis" | "fixes",
   ) => void;
   onOpenMobileAssistant?: () => void;
+  /** Opens contextual AI Assistant with a prefilled safe question (never auto-sends). */
+  onAskAi?: (question: string) => void;
+  /** Emits structured transient/persistent operation feedback. */
+  onNotify?: (item: Omit<OperationFeedbackItem, "id">) => void;
 }
 
 function provenanceLabel(provenance: RequirementProvenance): string {
@@ -99,6 +109,8 @@ export function SmartDocumentChecklist({
   journey,
   onRefresh,
   onNavigateTab,
+  onAskAi,
+  onNotify,
 }: SmartDocumentChecklistProps) {
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const [targetAction, setTargetAction] = React.useState<{
@@ -169,10 +181,18 @@ export function SmartDocumentChecklist({
       size: file.size,
     });
     if (!validation.valid) {
+      const msg = validation.error ?? "Invalid file format or size.";
       setBanner({
         tone: "err",
         title: "File rejected before upload",
-        message: validation.error ?? "Invalid file format or size.",
+        message: msg,
+      });
+      onNotify?.({
+        key: "file_validation_error",
+        tone: "err",
+        title: "File rejected before upload",
+        message: msg,
+        persistent: true,
       });
       event.target.value = "";
       return;
@@ -196,25 +216,46 @@ export function SmartDocumentChecklist({
           oldDocumentId: action.oldDocumentId,
           newDocumentId: uploaded.id,
         });
+        const msg = `Replacement uploaded for ${action.label}. Revalidate your application to refresh the report.`;
         setBanner({
           tone: "ok",
-          title: "Document replaced",
-          message: `Uploaded "${file.name}". Prior verification runs are now stale — revalidate when ready.`,
+          title: "Replacement uploaded",
+          message: msg,
+        });
+        onNotify?.({
+          key: "doc_replaced",
+          tone: "info",
+          title: "Replacement uploaded",
+          message: msg,
+          persistent: false,
         });
       } else {
+        const msg = `"${file.name}" uploaded. Verification is still pending.`;
         setBanner({
           tone: "ok",
-          title: "Uploaded to private storage",
-          message: `"${file.name}" saved privately. Verification runs are required before marking documents ready.`,
+          title: "Document uploaded",
+          message: msg,
+        });
+        onNotify?.({
+          key: "doc_uploaded",
+          tone: "ok",
+          title: "Document uploaded",
+          message: msg,
+          persistent: false,
         });
       }
       onRefresh();
     } catch (err) {
+      const fb = formatOperationErrorFeedback(
+        err,
+        "Unable to complete file upload.",
+      );
       setBanner({
         tone: "err",
-        title: action.mode === "replace" ? "Replace failed" : "Upload failed",
-        message: formatEdgeActionError(err, "Unable to complete file upload."),
+        title: fb.title,
+        message: fb.message,
       });
+      onNotify?.(fb);
     } finally {
       setBusyLabel(null);
       setTargetAction(null);
@@ -282,17 +323,29 @@ export function SmartDocumentChecklist({
         title: "Verification completed",
         message: "Updated readiness score and findings are recorded.",
       });
+      onNotify?.({
+        key: "analysis_completed",
+        tone: "ok",
+        title: "Verification completed",
+        message: "Updated readiness score and findings are ready to review.",
+        persistent: false,
+      });
       onRefresh();
       onNavigateTab("analysis");
     } catch (err) {
-      setBanner({
-        tone: "err",
-        title: "Verification could not complete",
-        message: formatEdgeActionError(
+      const fb = formatOperationErrorFeedback(
+        err,
+        formatEdgeActionError(
           err,
           "Confirm Edge Functions and migration 0004 are deployed.",
         ),
+      );
+      setBanner({
+        tone: "err",
+        title: fb.title,
+        message: fb.message,
       });
+      onNotify?.(fb);
     } finally {
       setBusyLabel(null);
     }
@@ -586,6 +639,46 @@ export function SmartDocumentChecklist({
                   className="text-xs font-medium text-ink-subtle hover:text-ink"
                 >
                   Manage in Documents
+                </button>
+                {onAskAi ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onAskAi(
+                        buildDocumentAssistantQuestion({
+                          title: item.title,
+                          status: item.status,
+                          hasValidityGuidance: Boolean(item.validityGuidance),
+                          acceptedFormatLabels: item.acceptedFormats
+                            ? formatAcceptedFormats(item.acceptedFormats)
+                            : undefined,
+                        }),
+                      )
+                    }
+                    className="inline-flex items-center gap-1 text-xs font-medium text-electric hover:underline"
+                  >
+                    <MessageSquareText className="size-3.5" aria-hidden="true" />
+                    Ask AI about this document
+                  </button>
+                ) : null}
+              </div>
+            ) : onAskAi ? (
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onAskAi(
+                      buildDocumentAssistantQuestion({
+                        title: item.title,
+                        status: "not_uploaded",
+                        hasValidityGuidance: Boolean(item.validityGuidance),
+                      }),
+                    )
+                  }
+                  className="inline-flex items-center gap-1 text-xs font-medium text-electric hover:underline"
+                >
+                  <MessageSquareText className="size-3.5" aria-hidden="true" />
+                  Ask AI about this document
                 </button>
               </div>
             ) : null}

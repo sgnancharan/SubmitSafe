@@ -8,12 +8,14 @@ import { StatusPill } from "@/components/design-system";
 import { AiAssistantPanel } from "@/components/workspace/ai-assistant-panel";
 import { AnalysisPanel } from "@/components/workspace/analysis-panel";
 import { DocumentsPanel } from "@/components/workspace/documents-panel";
+import { OperationToastHost } from "@/components/workspace/operation-toast-host";
 import { RequirementsPanel } from "@/components/workspace/requirements-panel";
 import { SmartDocumentChecklist } from "@/components/workspace/smart-document-checklist";
 import { SmartFixCenter } from "@/components/workspace/smart-fix-center";
 import { WorkspaceShell } from "@/components/workspace/workspace-shell";
 import { buildChecklistViewModel } from "@/lib/workspace/checklist-adapter";
 import { deriveApplicationJourney } from "@/lib/workspace/journey-state";
+import type { OperationFeedbackItem } from "@/lib/workspace/operation-feedback";
 import type { WorkspaceBootstrapData } from "@/lib/workspace/server-queries";
 
 type WorkspaceTab =
@@ -37,6 +39,70 @@ export function ApplicationWorkspace({
   const [activeTab, setActiveTab] = React.useState<WorkspaceTab>("checklist");
   const [assistantOpen, setAssistantOpen] = React.useState(true);
   const [mobileAssistantOpen, setMobileAssistantOpen] = React.useState(false);
+  const [assistantPrefill, setAssistantPrefill] = React.useState<{
+    id: number;
+    text: string;
+  } | null>(null);
+  const [notifications, setNotifications] = React.useState<
+    OperationFeedbackItem[]
+  >([]);
+
+  // Hydration-safe sync of `?tab=` query param from Resume Application Journey
+  React.useEffect(() => {
+    function syncTabFromUrl() {
+      const param = new URLSearchParams(window.location.search).get("tab");
+      if (
+        param === "checklist" ||
+        param === "documents" ||
+        param === "requirements" ||
+        param === "analysis" ||
+        param === "fixes"
+      ) {
+        setActiveTab(param);
+      } else {
+        setActiveTab("checklist");
+      }
+    }
+    const raf = window.requestAnimationFrame(syncTabFromUrl);
+    window.addEventListener("popstate", syncTabFromUrl);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener("popstate", syncTabFromUrl);
+    };
+  }, []);
+
+  const dismissNotification = React.useCallback((id: string) => {
+    setNotifications((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const notify = React.useCallback(
+    (item: Omit<OperationFeedbackItem, "id">) => {
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      setNotifications((prev) => {
+        const deduped = prev.filter((existing) =>
+          item.key
+            ? existing.key !== item.key
+            : !(existing.title === item.title && existing.message === item.message),
+        );
+        return [{ ...item, id }, ...deduped].slice(0, 3);
+      });
+      if (!item.persistent) {
+        window.setTimeout(() => {
+          dismissNotification(id);
+        }, 5000);
+      }
+    },
+    [dismissNotification],
+  );
+
+  const handleAskAi = React.useCallback((question: string) => {
+    setAssistantPrefill({ id: Date.now(), text: question });
+    if (window.innerWidth < 1280) {
+      setMobileAssistantOpen(true);
+    } else {
+      setAssistantOpen(true);
+    }
+  }, []);
 
   const checklistSummary = React.useMemo(
     () =>
@@ -138,6 +204,7 @@ export function ApplicationWorkspace({
       needsActionCount={checklistSummary.needsActionConfirmed}
       currentUploadedCount={data.documents.length}
       currentConfirmedCount={checklistSummary.totalConfirmed}
+      prefilledDraft={assistantPrefill}
       variant="rail"
       onCollapse={() => setAssistantOpen(false)}
       onCloseSheet={() => setMobileAssistantOpen(false)}
@@ -151,6 +218,7 @@ export function ApplicationWorkspace({
       needsActionCount={checklistSummary.needsActionConfirmed}
       currentUploadedCount={data.documents.length}
       currentConfirmedCount={checklistSummary.totalConfirmed}
+      prefilledDraft={assistantPrefill}
       variant="sheet"
       onCollapse={() => setAssistantOpen(false)}
       onCloseSheet={() => setMobileAssistantOpen(false)}
@@ -253,6 +321,8 @@ export function ApplicationWorkspace({
             onRefresh={refreshWorkspace}
             onNavigateTab={(t) => setActiveTab(t)}
             onOpenMobileAssistant={() => setMobileAssistantOpen(true)}
+            onAskAi={handleAskAi}
+            onNotify={notify}
           />
         ) : null}
 
@@ -299,8 +369,14 @@ export function ApplicationWorkspace({
             hasConfirmedRequirements={checklistSummary.totalConfirmed > 0}
             onRefresh={refreshWorkspace}
             onNavigateTab={(t) => setActiveTab(t)}
+            onAskAi={handleAskAi}
           />
         ) : null}
+
+        <OperationToastHost
+          items={notifications}
+          onDismiss={dismissNotification}
+        />
 
         {activeTab === "settings" ? (
           <section className="space-y-5">

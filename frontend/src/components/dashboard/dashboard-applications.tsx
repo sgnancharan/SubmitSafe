@@ -37,6 +37,7 @@ import {
   type DashboardSortKey,
   type DashboardStatusFilter,
 } from "@/lib/workspace/dashboard-helpers";
+import { resolveResumeAction } from "@/lib/workspace/resume-action";
 import type {
   ApplicationSummary,
   ApplicationTypeSummary,
@@ -645,16 +646,21 @@ export function DashboardApplications({
                             <span>Updated {formatShortDate(app.updated_at)}</span>
                           </div>
 
-                          <Link
-                            href={`/dashboard/applications/${app.id}`}
-                            className="inline-flex items-center gap-1.5 font-semibold text-electric ss-transition hover:text-electric-hover"
-                          >
-                            Continue application
-                            <ArrowRight
-                              className="size-3.5"
-                              aria-hidden="true"
-                            />
-                          </Link>
+                          {(() => {
+                            const resume = resolveResumeAction(app);
+                            return (
+                              <Link
+                                href={resume.href}
+                                className="inline-flex items-center gap-1.5 font-semibold text-electric ss-transition hover:text-electric-hover"
+                              >
+                                {resume.label}
+                                <ArrowRight
+                                  className="size-3.5"
+                                  aria-hidden="true"
+                                />
+                              </Link>
+                            );
+                          })()}
                         </div>
                       </article>
                     );

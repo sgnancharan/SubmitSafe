@@ -30,6 +30,8 @@ interface AiAssistantPanelProps {
   currentConfirmedCount?: number;
   conversation?: AssistantConversationTurn[];
   serviceState?: AssistantServiceState;
+  /** Optional prefilled composer question triggered by "Ask AI about this document". */
+  prefilledDraft?: { id: number; text: string } | null;
   onSendMessage?: (text: string) => void;
   onRetry?: () => void;
   onCollapse?: () => void;
@@ -50,6 +52,7 @@ export function AiAssistantPanel({
   needsActionCount,
   currentUploadedCount,
   currentConfirmedCount,
+  prefilledDraft = null,
   conversation,
   serviceState = "backend_unavailable",
   onSendMessage,
@@ -68,6 +71,32 @@ export function AiAssistantPanel({
   const [localState, setLocalState] =
     React.useState<AssistantServiceState>(serviceState);
   const endRef = React.useRef<HTMLDivElement>(null);
+  const inputRef = React.useRef<HTMLInputElement>(null);
+
+  // Sync contextual prefill into composer cleanly without auto-submitting or
+  // leaking drafts across application switches.
+  const [appliedPrefillId, setAppliedPrefillId] = React.useState<number | null>(
+    null,
+  );
+  const [lastAppTitle, setLastAppTitle] = React.useState(applicationTitle);
+  if (applicationTitle !== lastAppTitle) {
+    setLastAppTitle(applicationTitle);
+    setDraft("");
+    setValidationError(null);
+    setLocalTurns([]);
+    setAppliedPrefillId(null);
+  }
+  if (prefilledDraft && prefilledDraft.id !== appliedPrefillId) {
+    setAppliedPrefillId(prefilledDraft.id);
+    setDraft(prefilledDraft.text);
+    setValidationError(null);
+  }
+
+  React.useEffect(() => {
+    if (prefilledDraft && prefilledDraft.id === appliedPrefillId) {
+      inputRef.current?.focus();
+    }
+  }, [prefilledDraft, appliedPrefillId]);
 
   const turns = conversation ?? localTurns;
   const effectiveState = conversation ? serviceState : localState;
@@ -260,6 +289,7 @@ export function AiAssistantPanel({
         </label>
         <div className="flex items-center gap-2 rounded-lg border border-rule-strong bg-porcelain px-2.5 py-1.5 focus-within:border-electric focus-within:bg-card focus-within:ring-2 focus-within:ring-electric-tint">
           <input
+            ref={inputRef}
             id={`workspace-assistant-input-${variant}`}
             type="text"
             value={draft}
