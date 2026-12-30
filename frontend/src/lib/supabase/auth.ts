@@ -15,6 +15,50 @@ export interface AuthActionResult {
   emailUnconfirmed?: boolean;
 }
 
+export async function registerWithPreviewCode(
+  params: {
+    fullName: string;
+    email: string;
+    password: string;
+    code: string;
+  },
+  client: SupabaseClient = createClient(),
+): Promise<AuthActionResult> {
+  const { error } = await client.functions.invoke("preview-register", {
+    body: {
+      fullName: params.fullName.trim(),
+      email: params.email.trim().toLowerCase(),
+      password: params.password,
+      code: params.code,
+    },
+  });
+
+  if (error) {
+    const context = error.context as { json?: () => Promise<{ error?: { message?: string } }> } | undefined;
+    let message = "Unable to complete preview registration. Check the registration code and try again.";
+    try {
+      const payload = await context?.json?.();
+      if (payload?.error?.message) message = payload.error.message;
+    } catch {
+      // Keep the safe generic message when the response body is unavailable.
+    }
+    return { ok: false, message };
+  }
+
+  const { error: signInError } = await client.auth.signInWithPassword({
+    email: params.email.trim().toLowerCase(),
+    password: params.password,
+  });
+  if (signInError) {
+    return {
+      ok: false,
+      message: "Your account was created, but automatic sign-in failed. Please sign in with your email and password.",
+    };
+  }
+
+  return { ok: true };
+}
+
 export async function signUpWithPassword(
   params: {
     email: string;
