@@ -79,6 +79,22 @@ export type ApplicationRequirementStatus =
   | "confirmed"
   | "rejected";
 
+export type TemplateProvenanceStatus =
+  | "verified_official"
+  | "starter_unverified";
+
+export type ApplicationRequirementProvenanceStatus =
+  | "ai_proposed"
+  | "user_confirmed"
+  | "verified_official"
+  | "rejected";
+
+export type SupportedDocumentMimeType =
+  | "application/pdf"
+  | "image/jpeg"
+  | "image/png"
+  | "image/webp";
+
 export interface ScoreComponent {
   key: string;
   label: string;
@@ -116,6 +132,12 @@ export interface RequirementTemplateRecord {
   title: string;
   description: string;
   required_document_type: string;
+  is_mandatory: boolean;
+  accepted_formats: SupportedDocumentMimeType[];
+  validity_guidance: string | null;
+  official_source_url: string | null;
+  obtain_instructions: string;
+  provenance_status: TemplateProvenanceStatus;
   validation_rules: Record<string, unknown>;
   source_reference: string | null;
   source_verified_at: string | null;
@@ -132,6 +154,12 @@ export interface ApplicationRequirementRecord {
   title: string;
   description: string;
   required_document_type: string;
+  is_mandatory: boolean;
+  accepted_formats: SupportedDocumentMimeType[];
+  validity_guidance: string | null;
+  official_source_url: string | null;
+  obtain_instructions: string;
+  provenance_status: ApplicationRequirementProvenanceStatus;
   validation_rules: Record<string, unknown>;
   source_reference: string | null;
   status: ApplicationRequirementStatus;
@@ -199,4 +227,38 @@ export interface VerificationFindingRecord {
   suggested_action: string;
   user_review_status: UserReviewStatus;
   created_at: string;
+}
+
+export interface AssistantHistoryTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface AssistantRequest {
+  applicationId: string;
+  question: string;
+  conversationHistory?: AssistantHistoryTurn[];
+}
+
+export interface AssistantContextSummary {
+  confirmedRequirementCount: number;
+  proposedRequirementCount: number;
+  verifiedOfficialTemplateCount: number;
+  starterUnverifiedTemplateCount: number;
+  uploadedDocumentCount: number;
+  hasActiveVerificationRun: boolean;
+}
+
+export interface AssistantResponse {
+  applicationId: string;
+  model: string;
+  answer: string;
+  confirmedFacts: string[];
+  verifiedOfficialGuidance: string[];
+  unverifiedStarterGuidance: string[];
+  aiSuggestions: string[];
+  cannotVerify: string[];
+  citedUrls: string[];
+  contextSummary: AssistantContextSummary;
+  disclaimer: string;
 }

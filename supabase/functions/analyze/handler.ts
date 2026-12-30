@@ -1,5 +1,10 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
+  AnalysisInProgressError,
+  StaleAnalysisLockError,
+} from "../_shared/analysis_lock.ts";
+import { StaleExtractionLockError } from "../_shared/extraction_pipeline.ts";
+import {
   type AnalysisExecutionResult,
   runApplicationAnalysis,
 } from "../_shared/analysis_service.ts";
@@ -54,11 +59,16 @@ export async function handleAnalyzeRequest(
     return parsed.response;
   }
 
-  if ("user_id" in parsed.data || "userId" in parsed.data) {
+  if (
+    "user_id" in parsed.data ||
+    "userId" in parsed.data ||
+    "lockToken" in parsed.data ||
+    "lock_token" in parsed.data
+  ) {
     return errorResponse(
       req,
       "FORBIDDEN_FIELD",
-      "Client-supplied user identifiers are not permitted.",
+      "Client-supplied user identifiers or lock tokens are not permitted.",
       400,
     );
   }
@@ -77,12 +87,13 @@ export async function handleAnalyzeRequest(
   if (documentIds !== undefined) {
     if (
       !Array.isArray(documentIds) ||
+      documentIds.length === 0 ||
       !documentIds.every((id) => isValidUuid(id))
     ) {
       return errorResponse(
         req,
         "INVALID_DOCUMENT_IDS",
-        "documentIds must be an array of valid UUIDs.",
+        "documentIds must be omitted or a non-empty array of valid application document UUIDs.",
         400,
       );
     }
@@ -109,7 +120,7 @@ export async function handleAnalyzeRequest(
         applicationId,
         documentIds: validatedDocumentIds,
         forceReextract: forceReextract === true,
-        invalidatePreviousRuns: false,
+        invalidatePreviousRuns: true,
         todayIso: deps.todayIso,
       },
       serviceClient,
@@ -125,6 +136,64 @@ export async function handleAnalyzeRequest(
         "NOT_FOUND",
         "Application not found or access denied.",
         404,
+      );
+    }
+    if (
+      msg === "EMPTY_DOCUMENT_IDS" ||
+      msg === "INVALID_DOCUMENT_IDS_FOR_APPLICATION"
+    ) {
+      return errorResponse(
+        req,
+        "INVALID_DOCUMENT_IDS",
+        "All documentIds must belong to the target application.",
+        400,
+      );
+    }
+    if (msg === "PARTIAL_ANALYSIS_NOT_SUPPORTED") {
+      return errorResponse(
+        req,
+        "PARTIAL_ANALYSIS_NOT_SUPPORTED",
+        "Partial-document readiness scoring is not supported. Omit documentIds or include all documents in the application.",
+        400,
+      );
+    }
+    if (
+      err instanceof AnalysisInProgressError || msg === "ANALYSIS_IN_PROGRESS"
+    ) {
+      const expiresAt = err instanceof AnalysisInProgressError
+        ? err.expiresAt
+        : null;
+      return errorResponse(
+        req,
+        "ANALYSIS_IN_PROGRESS",
+        "An analysis or revalidation run is already in progress for this application. Retry shortly.",
+        409,
+        expiresAt
+          ? { retryable: true, lockExpiresAt: expiresAt }
+          : { retryable: true },
+      );
+    }
+    if (
+      err instanceof StaleAnalysisLockError ||
+      err instanceof StaleExtractionLockError ||
+      msg === "STALE_ANALYSIS_LOCK" ||
+      msg === "STALE_EXTRACTION_LOCK"
+    ) {
+      return errorResponse(
+        req,
+        "ANALYSIS_LOCK_LOST",
+        "This analysis lease expired or was reclaimed by a newer run. Please retry.",
+        409,
+        { retryable: true },
+      );
+    }
+    if (msg === "EXTRACTION_IN_PROGRESS") {
+      return errorResponse(
+        req,
+        "EXTRACTION_IN_PROGRESS",
+        "One or more documents are currently extracting. Retry analysis after extraction finishes.",
+        409,
+        { retryable: true },
       );
     }
     if (msg === "UNCONFIRMED_REQUIREMENTS_PENDING") {

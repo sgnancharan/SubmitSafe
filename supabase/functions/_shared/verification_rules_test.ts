@@ -194,3 +194,98 @@ Deno.test("detects expired document, identity mismatch, and unreadable document"
     "Expected unreadable_document finding",
   );
 });
+
+Deno.test("optional missing requirement emits info without marking incomplete, and acceptedFormats mismatch emits error", () => {
+  const mixedReqs: AuthoritativeRequirement[] = [
+    BASE_REQUIREMENTS[0],
+    {
+      id: "req-optional",
+      source: "application_requirement",
+      code: "recommendation_letter",
+      title: "Optional Recommendation Letter",
+      requiredDocumentType: "recommendation_letter",
+      isMandatory: false,
+      acceptedFormats: ["application/pdf"],
+      validationRules: { mustBeUnexpired: false, requireNameMatch: false },
+      status: "confirmed",
+    },
+  ];
+
+  // Missing optional document still allows mandatory-complete application to be ready.
+  const docsMissingOptional: VerifiableDocument[] = [
+    {
+      id: "doc-passport",
+      documentType: "passport",
+      mimeType: "application/pdf",
+      processingStatus: "extracted",
+      uploadedAt: "2026-12-01T00:00:00Z",
+      extractionStatus: "succeeded",
+      qualityStatus: "ok",
+      qualityIssues: [],
+      extractedFields: {
+        applicantName: "Alex Rivera",
+        expiryDate: "2029-05-01",
+      },
+    },
+  ];
+
+  const evalMissingOpt = evaluateApplicationVerification({
+    requirements: mixedReqs,
+    documents: docsMissingOptional,
+    todayIso: TODAY,
+  });
+
+  assert(
+    evalMissingOpt.overallReadiness === "ready",
+    `Expected ready when only optional requirement is missing, got ${evalMissingOpt.overallReadiness}`,
+  );
+  assert(
+    evalMissingOpt.metrics.totalRequirements === 1 &&
+      evalMissingOpt.metrics.satisfiedRequirements === 1,
+    "Only mandatory requirement counts toward required completeness denominator",
+  );
+  const optFinding = evalMissingOpt.findings.find((f) =>
+    f.findingType === "missing_document"
+  );
+  assert(
+    optFinding?.severity === "info",
+    "Optional missing doc must have severity=info",
+  );
+
+  // Uploaded optional document with disallowed MIME format triggers deterministic error.
+  const docsWrongFormat: VerifiableDocument[] = [
+    ...docsMissingOptional,
+    {
+      id: "doc-rec-png",
+      documentType: "recommendation_letter",
+      mimeType: "image/png",
+      processingStatus: "extracted",
+      uploadedAt: "2026-12-02T00:00:00Z",
+      extractionStatus: "succeeded",
+      qualityStatus: "ok",
+      qualityIssues: [],
+      extractedFields: {
+        applicantName: "Alex Rivera",
+      },
+    },
+  ];
+
+  const evalWrongFmt = evaluateApplicationVerification({
+    requirements: mixedReqs,
+    documents: docsWrongFormat,
+    todayIso: TODAY,
+  });
+
+  assert(
+    evalWrongFmt.overallReadiness === "needs_attention",
+    `Expected needs_attention for format violation, got ${evalWrongFmt.overallReadiness}`,
+  );
+  assert(
+    evalWrongFmt.findings.some((f) =>
+      f.findingType === "requirement_not_met" &&
+      f.severity === "error" &&
+      f.documentId === "doc-rec-png"
+    ),
+    "Expected requirement_not_met finding when MIME type is outside acceptedFormats",
+  );
+});

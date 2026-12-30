@@ -88,29 +88,94 @@ function createMockAuthContext(options?: {
 
 function createMockServiceClient(
   insertedRecords: Array<Record<string, unknown>>,
+  options?: {
+    initialProcessingStatus?: string;
+    initialStartedAt?: string | null;
+  },
 ): SupabaseClient {
+  let activeToken: string | null =
+    options?.initialProcessingStatus === "processing" ? "existing-token" : null;
+  let docStatus = options?.initialProcessingStatus ?? "uploaded";
+  let startedAt = options?.initialStartedAt ?? null;
+
   return {
-    from: (table: string) => {
-      if (table === "extraction_results") {
-        return {
-          insert: (row: Record<string, unknown>) => {
-            insertedRecords.push(row);
-            return {
-              select: () => ({
-                single: () =>
-                  Promise.resolve({
-                    data: { id: "44444444-4444-4444-8444-444444444444" },
-                    error: null,
-                  }),
-              }),
-            };
-          },
-          update: () => ({
-            eq: () => Promise.resolve({ error: null }),
-          }),
-        };
+    rpc: (fnName: string, args: Record<string, unknown>) => {
+      const token = String(args.p_processing_token ?? "");
+      const now = Date.now();
+      const leaseSecs = Number(args.p_lease_seconds ?? 180);
+
+      if (fnName === "claim_document_extraction_lock") {
+        const startedMs = startedAt ? Date.parse(startedAt) : NaN;
+        const stale = docStatus === "processing" &&
+          Number.isFinite(startedMs) &&
+          now - startedMs >= leaseSecs * 1000;
+
+        if (docStatus !== "processing" || stale) {
+          docStatus = "processing";
+          startedAt = new Date(now).toISOString();
+          activeToken = token;
+          return Promise.resolve({
+            data: [{ claimed: true, processing_generation: 1 }],
+            error: null,
+          });
+        }
+        return Promise.resolve({
+          data: [{ claimed: false, processing_generation: 1 }],
+          error: null,
+        });
       }
 
+      if (fnName === "renew_document_extraction_lock") {
+        const startedMs = startedAt ? Date.parse(startedAt) : NaN;
+        const valid = docStatus === "processing" &&
+          activeToken === token &&
+          Number.isFinite(startedMs) &&
+          now - startedMs < leaseSecs * 1000;
+        if (valid) {
+          startedAt = new Date(now).toISOString();
+        }
+        return Promise.resolve({ data: valid, error: null });
+      }
+
+      if (fnName === "complete_document_extraction_fenced") {
+        if (docStatus !== "processing" || activeToken !== token) {
+          return Promise.resolve({
+            data: null,
+            error: { message: "STALE_EXTRACTION_LOCK", code: "40001" },
+          });
+        }
+        let extId: string | null = null;
+        if (args.p_persist_extraction === true) {
+          extId = "44444444-4444-4444-8444-444444444444";
+          insertedRecords.push({
+            document_id: args.p_document_id,
+            extracted_data: args.p_extracted_data,
+            extraction_model: args.p_extraction_model,
+            extraction_status: "succeeded",
+          });
+        }
+        docStatus = String(args.p_next_status ?? "extracted");
+        startedAt = null;
+        activeToken = null;
+        return Promise.resolve({
+          data: [{ extraction_result_id: extId }],
+          error: null,
+        });
+      }
+
+      if (fnName === "fail_document_extraction_fenced") {
+        if (docStatus === "processing" && activeToken === token) {
+          docStatus = "failed";
+          startedAt = null;
+          activeToken = null;
+          return Promise.resolve({ data: true, error: null });
+        }
+        return Promise.resolve({ data: false, error: null });
+      }
+
+      return Promise.resolve({ data: null, error: { message: "unknown rpc" } });
+    },
+    from: (table: string) => {
       if (table === "verification_runs") {
         return {
           update: () => ({
@@ -130,25 +195,9 @@ function createMockServiceClient(
       }
 
       return {
-        update: (patch: Record<string, unknown>) => ({
+        update: () => ({
           eq: () => ({
-            eq: () => {
-              const chain = {
-                neq: () => ({
-                  select: () =>
-                    Promise.resolve({
-                      data: patch.processing_status === "processing"
-                        ? [{ id: VALID_DOC_ID }]
-                        : [],
-                      error: null,
-                    }),
-                }),
-                then: (
-                  resolve: (v: { error: null }) => void,
-                ) => resolve({ error: null }),
-              };
-              return chain;
-            },
+            eq: () => Promise.resolve({ error: null }),
           }),
         }),
       };
@@ -443,4 +492,280 @@ Deno.test("documents/extract returns 409 when document is already processing", a
     body.error.code === "EXTRACTION_IN_PROGRESS",
     "Expected EXTRACTION_IN_PROGRESS",
   );
+});
+
+Deno.test("DELETE /documents/:id and POST /documents/replace reject documents actively processing with 409", async () => {
+  const deletedDocIds: string[] = [];
+  let storageDeleteCalled = false;
+  const recentStartIso = new Date(Date.now() - 10_000).toISOString();
+
+  const authCtx = createMockAuthContext({
+    docsById: {
+      [VALID_DOC_ID]: {
+        id: VALID_DOC_ID,
+        application_id: VALID_APP_ID,
+        user_id: VALID_USER_ID,
+        original_filename: "passport.pdf",
+        storage_path: `${VALID_USER_ID}/${VALID_APP_ID}/passport.pdf`,
+        mime_type: "application/pdf",
+        file_size: 2048,
+        document_type: "unknown",
+        processing_status: "processing",
+        processing_started_at: recentStartIso,
+      },
+      [NEW_DOC_ID]: {
+        id: NEW_DOC_ID,
+        application_id: VALID_APP_ID,
+        user_id: VALID_USER_ID,
+        original_filename: "passport_v2.pdf",
+        storage_path: `${VALID_USER_ID}/${VALID_APP_ID}/passport_v2.pdf`,
+        mime_type: "application/pdf",
+        file_size: 2048,
+        document_type: "unknown",
+        processing_status: "uploaded",
+        processing_started_at: null,
+      },
+    },
+    onDeleteDoc: (id) => deletedDocIds.push(id),
+  });
+  const serviceClient = createMockServiceClient([]);
+
+  const deleteRes = await handleDocumentsRequest(
+    new Request(`http://localhost/functions/v1/documents/${VALID_DOC_ID}`, {
+      method: "DELETE",
+    }),
+    {
+      authenticateFn: () => Promise.resolve({ ok: true, context: authCtx }),
+      serviceClientFactory: () => serviceClient,
+      storageDeleteFn: () => {
+        storageDeleteCalled = true;
+        return Promise.resolve("deleted");
+      },
+    },
+  );
+  assert(deleteRes.status === 409, `Expected 409, got ${deleteRes.status}`);
+  assert(
+    !storageDeleteCalled && deletedDocIds.length === 0,
+    "Must not delete Storage or DB while processing is active",
+  );
+
+  const replaceRes = await handleDocumentsRequest(
+    new Request("http://localhost/functions/v1/documents/replace", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        oldDocumentId: VALID_DOC_ID,
+        newDocumentId: NEW_DOC_ID,
+      }),
+    }),
+    {
+      authenticateFn: () => Promise.resolve({ ok: true, context: authCtx }),
+      serviceClientFactory: () => serviceClient,
+      storageDeleteFn: () => {
+        storageDeleteCalled = true;
+        return Promise.resolve("deleted");
+      },
+    },
+  );
+  assert(replaceRes.status === 409, `Expected 409, got ${replaceRes.status}`);
+  assert(
+    !storageDeleteCalled && deletedDocIds.length === 0,
+    "Must not replace active processing document",
+  );
+});
+
+Deno.test("documents/extract recovers stale processing lock (>180s) without marking document unreadable", async () => {
+  const staleStartedAt = new Date(Date.now() - 240_000).toISOString();
+  const authCtx = createMockAuthContext({
+    docsById: {
+      [VALID_DOC_ID]: {
+        id: VALID_DOC_ID,
+        application_id: VALID_APP_ID,
+        user_id: VALID_USER_ID,
+        original_filename: "passport.pdf",
+        storage_path: `${VALID_USER_ID}/${VALID_APP_ID}/passport.pdf`,
+        mime_type: "application/pdf",
+        file_size: 4,
+        document_type: "unknown",
+        processing_status: "processing",
+        processing_started_at: staleStartedAt,
+      },
+    },
+  });
+  const inserted: Array<Record<string, unknown>> = [];
+  const serviceClient = createMockServiceClient(inserted, {
+    initialProcessingStatus: "processing",
+    initialStartedAt: staleStartedAt,
+  });
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (url === "https://storage.local/signed-doc") {
+      return new Response(new Uint8Array([37, 80, 68, 70]), {
+        status: 200,
+        headers: { "Content-Length": "4", "Content-Type": "application/pdf" },
+      });
+    }
+    if (url.endsWith("/upload/v1beta/files")) {
+      return new Response(null, {
+        status: 200,
+        headers: { "x-goog-upload-url": "https://upload.local/session" },
+      });
+    }
+    if (url === "https://upload.local/session") {
+      if (init?.body instanceof ReadableStream) {
+        await new Response(init.body).arrayBuffer();
+      }
+      return Response.json({
+        file: {
+          uri: "https://generativelanguage.googleapis.com/v1beta/files/temp2",
+          name: "files/temp2",
+          mimeType: "application/pdf",
+        },
+      });
+    }
+    if (url.includes(":generateContent")) {
+      return Response.json({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    documentType: "passport",
+                    confidence: 0.95,
+                    qualityStatus: "ok",
+                    qualityIssues: [],
+                    extractedFields: { applicantName: "Alex Rivera" },
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      });
+    }
+    return new Response(null, { status: 200 });
+  };
+
+  const res = await handleDocumentsRequest(
+    new Request("http://localhost/functions/v1/documents/extract", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ documentId: VALID_DOC_ID }),
+    }),
+    {
+      authenticateFn: () => Promise.resolve({ ok: true, context: authCtx }),
+      serviceClientFactory: () => serviceClient,
+      fetchFn: mockFetch,
+      gemini: {
+        fetchFn: mockFetch,
+        apiKey: "test-gemini-key",
+        model: "gemini-3.5-flash-lite",
+      },
+    },
+  );
+
+  assert(res.status === 200, `Expected 200 recovery, got ${res.status}`);
+  const body = await res.json();
+  assert(
+    body.processingStatus === "extracted",
+    "Expected recovered extraction",
+  );
+  assert(inserted.length === 1, "Expected recovered extraction_results row");
+});
+
+Deno.test("documents/extract returns retryable 409 EXTRACTION_LOCK_LOST when stale worker loses lock mid-extraction", async () => {
+  const authCtx = createMockAuthContext();
+  const fencedServiceClient = {
+    rpc: (fnName: string) => {
+      if (fnName === "claim_document_extraction_lock") {
+        return Promise.resolve({
+          data: [{ claimed: true, processing_generation: 1 }],
+          error: null,
+        });
+      }
+      if (fnName === "renew_document_extraction_lock") {
+        // Simulates another worker reclaiming the lease before completion.
+        return Promise.resolve({ data: false, error: null });
+      }
+      return Promise.resolve({ data: false, error: null });
+    },
+  } as unknown as SupabaseClient;
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (url === "https://storage.local/signed-doc") {
+      return new Response(new Uint8Array([37, 80, 68, 70]), {
+        status: 200,
+        headers: { "Content-Length": "4", "Content-Type": "application/pdf" },
+      });
+    }
+    if (url.endsWith("/upload/v1beta/files")) {
+      return new Response(null, {
+        status: 200,
+        headers: { "x-goog-upload-url": "https://upload.local/session" },
+      });
+    }
+    if (url === "https://upload.local/session") {
+      if (init?.body instanceof ReadableStream) {
+        await new Response(init.body).arrayBuffer();
+      }
+      return Response.json({
+        file: {
+          uri: "https://generativelanguage.googleapis.com/v1beta/files/temp3",
+          name: "files/temp3",
+          mimeType: "application/pdf",
+        },
+      });
+    }
+    if (url.includes(":generateContent")) {
+      return Response.json({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    documentType: "passport",
+                    confidence: 0.95,
+                    qualityStatus: "ok",
+                    qualityIssues: [],
+                    extractedFields: { applicantName: "Alex Rivera" },
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      });
+    }
+    return new Response(null, { status: 200 });
+  };
+
+  const res = await handleDocumentsRequest(
+    new Request("http://localhost/functions/v1/documents/extract", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ documentId: VALID_DOC_ID }),
+    }),
+    {
+      authenticateFn: () => Promise.resolve({ ok: true, context: authCtx }),
+      serviceClientFactory: () => fencedServiceClient,
+      fetchFn: mockFetch,
+      gemini: {
+        fetchFn: mockFetch,
+        apiKey: "test-gemini-key",
+        model: "gemini-3.5-flash-lite",
+      },
+    },
+  );
+
+  assert(res.status === 409, `Expected 409, got ${res.status}`);
+  const body = await res.json();
+  assert(
+    body.error.code === "EXTRACTION_LOCK_LOST",
+    `Expected EXTRACTION_LOCK_LOST, got ${body.error.code}`,
+  );
+  assert(body.error.details?.retryable === true, "Expected retryable: true");
 });

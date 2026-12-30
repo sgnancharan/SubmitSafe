@@ -6,8 +6,10 @@ import {
 } from "../_shared/auth.ts";
 import { handleCorsPreflight } from "../_shared/cors.ts";
 import {
+  isDocumentProcessingActive,
   type PipelineDeps,
   processOwnedDocument,
+  StaleExtractionLockError,
 } from "../_shared/extraction_pipeline.ts";
 import { errorResponse, jsonResponse } from "../_shared/response.ts";
 import {
@@ -221,6 +223,16 @@ export async function handleDocumentsRequest(
       );
     }
 
+    if (isDocumentProcessingActive(doc)) {
+      return errorResponse(
+        req,
+        "EXTRACTION_IN_PROGRESS",
+        "Document is currently being processed. Wait for extraction to finish before deleting it.",
+        409,
+        { retryable: true },
+      );
+    }
+
     try {
       const cleanup = await invalidateAndDeleteDocument(
         authResult.context,
@@ -319,6 +331,18 @@ export async function handleDocumentsRequest(
       );
     }
 
+    if (
+      isDocumentProcessingActive(oldDoc) || isDocumentProcessingActive(newDoc)
+    ) {
+      return errorResponse(
+        req,
+        "EXTRACTION_IN_PROGRESS",
+        "A document involved in this replacement is currently being processed. Retry once processing finishes.",
+        409,
+        { retryable: true },
+      );
+    }
+
     try {
       const cleanup = await invalidateAndDeleteDocument(
         authResult.context,
@@ -397,6 +421,18 @@ export async function handleDocumentsRequest(
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "";
+    if (
+      err instanceof StaleExtractionLockError ||
+      message === "STALE_EXTRACTION_LOCK"
+    ) {
+      return errorResponse(
+        req,
+        "EXTRACTION_LOCK_LOST",
+        "Document processing lease expired and was reclaimed by a newer request. Please retry.",
+        409,
+        { retryable: true },
+      );
+    }
     if (message === "EXTRACTION_IN_PROGRESS") {
       return errorResponse(
         req,

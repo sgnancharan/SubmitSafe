@@ -10,6 +10,8 @@ export interface AuthoritativeRequirement {
   code: string;
   title: string;
   requiredDocumentType: string;
+  isMandatory?: boolean;
+  acceptedFormats?: string[];
   validationRules: Record<string, unknown>;
   status?: "proposed" | "confirmed" | "rejected";
 }
@@ -17,6 +19,7 @@ export interface AuthoritativeRequirement {
 export interface VerifiableDocument {
   id: string;
   documentType: string;
+  mimeType?: string;
   processingStatus: string;
   uploadedAt: string;
   extractionStatus: "pending" | "processing" | "succeeded" | "failed" | "none";
@@ -248,9 +251,14 @@ export function evaluateApplicationVerification(params: {
     }
   }
 
-  let satisfiedRequirements = 0;
+  const mandatoryRequirements = authoritativeReqs.filter((r) =>
+    r.isMandatory !== false
+  );
+  let satisfiedMandatoryRequirements = 0;
+  let satisfiedOptionalRequirements = 0;
 
   for (const req of authoritativeReqs) {
+    const isMandatory = req.isMandatory !== false;
     const templateId = req.source === "system_template" ? req.id : null;
     const matchingDocs = usableDocs.filter((d) =>
       d.documentType === req.requiredDocumentType
@@ -261,17 +269,23 @@ export function evaluateApplicationVerification(params: {
         documentId: null,
         requirementTemplateId: templateId,
         findingType: "missing_document",
-        severity: "critical",
-        description:
-          `Missing required document for "${req.title}" (${req.requiredDocumentType}).`,
+        severity: isMandatory ? "critical" : "info",
+        description: isMandatory
+          ? `Missing required document for "${req.title}" (${req.requiredDocumentType}).`
+          : `Optional document for "${req.title}" (${req.requiredDocumentType}) was not uploaded.`,
         evidence: {
           requirementCode: req.code,
           requiredDocumentType: req.requiredDocumentType,
           source: req.source,
+          isMandatory,
         },
-        suggestedAction: `Upload a valid ${
-          req.requiredDocumentType.replace(/_/g, " ")
-        } document and re-run analysis.`,
+        suggestedAction: isMandatory
+          ? `Upload a valid ${
+            req.requiredDocumentType.replace(/_/g, " ")
+          } document and re-run analysis.`
+          : `Optionally upload a ${
+            req.requiredDocumentType.replace(/_/g, " ")
+          } if applicable to strengthen your submission.`,
       });
       continue;
     }
@@ -290,6 +304,37 @@ export function evaluateApplicationVerification(params: {
       let docPassed = true;
       const issueDate = parseIsoDate(doc.extractedFields.issueDate);
       const expiryDate = parseIsoDate(doc.extractedFields.expiryDate);
+
+      if (
+        Array.isArray(req.acceptedFormats) &&
+        req.acceptedFormats.length > 0 &&
+        typeof doc.mimeType === "string" &&
+        doc.mimeType.length > 0 &&
+        !req.acceptedFormats.includes(doc.mimeType)
+      ) {
+        docPassed = false;
+        requirementViolationCount++;
+        findings.push({
+          documentId: doc.id,
+          requirementTemplateId: templateId,
+          findingType: "requirement_not_met",
+          severity: "error",
+          description:
+            `Document format (${doc.mimeType}) is not in accepted formats (${
+              req.acceptedFormats.join(", ")
+            }) for "${req.title}".`,
+          evidence: {
+            requirementCode: req.code,
+            documentId: doc.id,
+            actualMimeType: doc.mimeType,
+            acceptedFormats: req.acceptedFormats,
+          },
+          suggestedAction:
+            `Replace this document with one of the accepted formats: ${
+              req.acceptedFormats.join(", ")
+            }.`,
+        });
+      }
 
       if (mustBeUnexpired) {
         if (!expiryDate) {
@@ -383,7 +428,11 @@ export function evaluateApplicationVerification(params: {
     }
 
     if (reqSatisfied) {
-      satisfiedRequirements++;
+      if (isMandatory) {
+        satisfiedMandatoryRequirements++;
+      } else {
+        satisfiedOptionalRequirements++;
+      }
     }
   }
 
@@ -429,9 +478,16 @@ export function evaluateApplicationVerification(params: {
     }
   }
 
+  const totalRequirementsForScore = mandatoryRequirements.length > 0
+    ? mandatoryRequirements.length
+    : authoritativeReqs.length;
+  const satisfiedRequirementsForScore = mandatoryRequirements.length > 0
+    ? satisfiedMandatoryRequirements
+    : satisfiedOptionalRequirements;
+
   let overallReadiness: OverallReadiness = "ready";
-  const hasMissingDocs = findings.some((f) =>
-    f.findingType === "missing_document"
+  const hasMissingMandatoryDocs = findings.some((f) =>
+    f.findingType === "missing_document" && f.severity !== "info"
   );
   const hasCritical = findings.some((f) => f.severity === "critical");
   const hasErrorOrWarning = findings.some((f) =>
@@ -440,7 +496,7 @@ export function evaluateApplicationVerification(params: {
 
   if (authoritativeReqs.length === 0) {
     overallReadiness = "incomplete";
-  } else if (hasMissingDocs) {
+  } else if (hasMissingMandatoryDocs) {
     overallReadiness = "incomplete";
   } else if (hasCritical || unreadableErrorCount > 0) {
     overallReadiness = "not_ready";
@@ -454,8 +510,8 @@ export function evaluateApplicationVerification(params: {
     overallReadiness,
     findings,
     metrics: {
-      totalRequirements: authoritativeReqs.length,
-      satisfiedRequirements,
+      totalRequirements: totalRequirementsForScore,
+      satisfiedRequirements: satisfiedRequirementsForScore,
       extractedDocumentCount: usableDocs.length,
       documentsWithApplicantName: docsWithNames.length,
       expiredCount,

@@ -14,6 +14,7 @@ This document defines the canonical PostgreSQL schema, status values, ownership 
 | `documents` | User (`user_id = auth.uid()`) | `(application_id, user_id) -> applications(id, user_id) ON DELETE CASCADE` |
 | `extraction_results` | Derived via `documents.user_id` (`SELECT`-only for users) | `document_id -> documents(id) ON DELETE CASCADE` |
 | `verification_runs` | User (`user_id = auth.uid()`, `SELECT`-only for users) | `(application_id, user_id) -> applications(id, user_id) ON DELETE CASCADE` |
+| `application_analysis_locks` *(proposed migrations 0005, 0007)* | Internal server lock (`service_role` RPCs only; no `PUBLIC`/`anon`/`authenticated` access) | `(application_id, user_id) -> applications(id, user_id) ON DELETE CASCADE`; PK `application_id`; `lock_token`, `lock_generation`, fenced `persist_fenced_verification_run` |
 | `verification_findings` | Derived via `verification_runs.user_id` (`SELECT`-only for users) | `verification_run_id -> verification_runs(id) ON DELETE CASCADE`; optional `document_id -> documents(id) ON DELETE CASCADE`; optional `requirement_template_id -> requirement_templates(id) ON DELETE SET NULL` |
 
 ## Contract Rules for API & Frontend Callers
@@ -42,6 +43,8 @@ This document defines the canonical PostgreSQL schema, status values, ownership 
 - **`documents.processing_status`**: `pending_upload` | `uploaded` | `processing` | `extracted` | `failed`
 - **`extraction_results.extraction_status`**: `pending` | `processing` | `succeeded` | `failed`
 - **`application_requirements.status`**: `proposed` | `confirmed` | `rejected`
+- **`application_requirements.provenance_status`** *(proposed migration 0008)*: `ai_proposed` | `user_confirmed` | `verified_official` | `rejected` (`proposed` => `ai_proposed`, `rejected` => `rejected`, `confirmed` => `user_confirmed` | `verified_official`; `verified_official` requires non-NULL `https://` `official_source_url`; `accepted_formats` is non-NULL, non-empty, NULL-free subset of `['application/pdf','image/jpeg','image/png','image/webp']`)
+- **`requirement_templates.provenance_status`** *(proposed migration 0008)*: `verified_official` | `starter_unverified` (`verified_official` requires both non-NULL `https://` `official_source_url` and `source_verified_at`; starter templates remain `starter_unverified` unverified guidance)
 - **`verification_runs.status`**: `queued` | `running` | `completed` | `failed` (`is_stale` + `invalidated_at` track invalidated runs while preserving history)
 - **`verification_runs.overall_readiness`**: `pending` | `ready` | `needs_attention` | `incomplete` | `not_ready`
 - **`verification_findings.finding_type`**: `missing_document` | `expired_document` | `name_mismatch` | `date_inconsistency` | `unreadable_document` | `incomplete_information` | `requirement_not_met` | `other`

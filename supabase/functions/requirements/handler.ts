@@ -195,6 +195,12 @@ export async function handleRequirementsRequest(
         title: item.title,
         description: item.description,
         required_document_type: item.requiredDocumentType,
+        is_mandatory: item.isMandatory,
+        accepted_formats: item.acceptedFormats,
+        validity_guidance: item.validityGuidance,
+        official_source_url: item.officialSourceUrl,
+        obtain_instructions: item.obtainInstructions,
+        provenance_status: "ai_proposed",
         validation_rules: item.validationRules,
         source_reference: item.sourceQuote,
         status: "proposed",
@@ -232,7 +238,7 @@ export async function handleRequirementsRequest(
         onConflict: "application_id,code",
       })
       .select(
-        "id, application_id, source_document_id, code, title, description, required_document_type, validation_rules, source_reference, status, confirmed_at, created_at, updated_at",
+        "id, application_id, source_document_id, code, title, description, required_document_type, is_mandatory, accepted_formats, validity_guidance, official_source_url, obtain_instructions, provenance_status, validation_rules, source_reference, status, confirmed_at, created_at, updated_at",
       );
 
     if (upsertError || !savedRows) {
@@ -271,6 +277,14 @@ export async function handleRequirementsRequest(
         req,
         "FILE_TOO_LARGE",
         "Guideline document exceeds the 15 MiB Edge processing limit.",
+        422,
+      );
+    }
+    if (message === "UNSUPPORTED_DOCUMENT_MIME_TYPE") {
+      return errorResponse(
+        req,
+        "UNSUPPORTED_MEDIA_TYPE",
+        "Document MIME type is not supported for requirement extraction.",
         422,
       );
     }

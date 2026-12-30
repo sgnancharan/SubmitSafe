@@ -61,6 +61,16 @@ export type ApplicationRequirementStatus =
   | "confirmed"
   | "rejected";
 
+export type TemplateProvenanceStatus =
+  | "verified_official"
+  | "starter_unverified";
+
+export type ApplicationRequirementProvenanceStatus =
+  | "ai_proposed"
+  | "user_confirmed"
+  | "verified_official"
+  | "rejected";
+
 export interface ScoreComponent {
   key: string;
   label: string;
