@@ -158,9 +158,6 @@ describe("preview registration code helpers", () => {
 });
 
 describe("registerWithPreviewCode", () => {
-  const publicEnv = {
-  };
-
   function makeMockClient(signInError: { message: string } | null = null) {
     const calls: Array<{ email: string; password: string }> = [];
     const client = {
@@ -174,7 +171,7 @@ describe("registerWithPreviewCode", () => {
     return { client, calls };
   }
 
-  it("posts to preview-register with public anon key only and signs in on 201", async () => {
+  it("posts to same-origin registration API and signs in on 201", async () => {
     let seenUrl = "";
     let seenHeaders: HeadersInit | undefined;
     let seenBody: Record<string, unknown> = {};
