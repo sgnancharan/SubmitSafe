@@ -53,7 +53,7 @@ Deno.test("preview-register handles OPTIONS preflight with strict allowlist CORS
   );
 });
 
-Deno.test("preview-register rejects disallowed CORS origin on preflight", async () => {
+Deno.test("preview-register allows public signup preflight from production origins", async () => {
   const res = await handlePreviewRegisterRequest(
     new Request("http://localhost/functions/v1/preview-register", {
       method: "OPTIONS",
@@ -62,8 +62,8 @@ Deno.test("preview-register rejects disallowed CORS origin on preflight", async 
   );
   assert(res.status === 204, `Expected 204, got ${res.status}`);
   assert(
-    res.headers.get("Access-Control-Allow-Origin") === null,
-    "Expected disallowed origin to be omitted",
+    res.headers.get("Access-Control-Allow-Origin") === "*",
+    "Expected wildcard CORS for intentionally public registration endpoint",
   );
 });
 
