@@ -11,18 +11,31 @@ import type {
   UserTrackingStatus,
 } from "./types";
 
-async function getAuthHeaders(): Promise<{
+export interface RequestLifecycleOptions {
+  signal?: AbortSignal;
+  expectedUserId?: string;
+}
+
+async function getAuthHeaders(expectedUserId?: string): Promise<{
   baseUrl: string;
   headers: Record<string, string>;
+  userId: string | null;
 }> {
   const { url, anonKey } = getSupabasePublicEnv();
   const supabase = createClient();
   const { data } = await supabase.auth.getSession();
   const accessToken = data.session?.access_token;
+  const sessionUserId = data.session?.user?.id ?? null;
   if (!accessToken) {
     throw new EdgeFunctionError(401, {
       code: "UNAUTHORIZED",
       message: "Your session has expired. Please sign in again.",
+    });
+  }
+  if (expectedUserId && sessionUserId && sessionUserId !== expectedUserId) {
+    throw new EdgeFunctionError(401, {
+      code: "SESSION_CHANGED",
+      message: "Your active account changed. Reloading your session.",
     });
   }
 
@@ -33,14 +46,16 @@ async function getAuthHeaders(): Promise<{
       apikey: anonKey,
       Authorization: `Bearer ${accessToken}`,
     },
+    userId: sessionUserId,
   };
 }
 
 async function requestJson<T>(
   path: string,
   init: RequestInit = {},
+  expectedUserId?: string,
 ): Promise<{ status: number; data: T }> {
-  const { baseUrl, headers } = await getAuthHeaders();
+  const { baseUrl, headers } = await getAuthHeaders(expectedUserId);
   let response: Response;
   try {
     response = await fetch(`${baseUrl}${path}`, {
@@ -50,7 +65,10 @@ async function requestJson<T>(
         ...(init.headers ?? {}),
       },
     });
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      throw err;
+    }
     throw new EdgeFunctionError(0, {
       code: "NETWORK_ERROR",
       message:
@@ -91,12 +109,15 @@ async function requestJson<T>(
   return { status: response.status, data: (parsed ?? {}) as T };
 }
 
-export async function sendIntakeChatMessage(params: {
-  conversationId?: string | null;
-  applicationId?: string | null;
-  message?: string;
-  contextOverride?: Partial<ApplicationIntakeContext>;
-}): Promise<{
+export async function sendIntakeChatMessage(
+  params: {
+    conversationId?: string | null;
+    applicationId?: string | null;
+    message?: string;
+    contextOverride?: Partial<ApplicationIntakeContext>;
+  },
+  options: RequestLifecycleOptions = {},
+): Promise<{
   conversation: IntakeConversationDto;
   ready_for_research: boolean;
   missing_fields: IntakeFieldItem[];
@@ -113,10 +134,15 @@ export async function sendIntakeChatMessage(params: {
     readiness_reason?: string | null;
     followUpQuestions?: string[];
     whyMoreInfoMatters?: string | null;
-  }>("/intake-chat", {
-    method: "POST",
-    body: JSON.stringify(params),
-  });
+  }>(
+    "/intake-chat",
+    {
+      method: "POST",
+      body: JSON.stringify(params),
+      signal: options.signal,
+    },
+    options.expectedUserId,
+  );
   return {
     conversation: data.conversation,
     ready_for_research:
@@ -140,24 +166,27 @@ export async function sendIntakeChatMessage(params: {
   };
 }
 
-export async function fetchIntakeConversations(): Promise<
-  IntakeConversationDto[]
-> {
+export async function fetchIntakeConversations(
+  options: RequestLifecycleOptions = {},
+): Promise<IntakeConversationDto[]> {
   const { data } = await requestJson<{ conversations?: IntakeConversationDto[] }>(
     "/intake-chat",
-    { method: "GET" },
+    { method: "GET", signal: options.signal },
+    options.expectedUserId,
   );
   return Array.isArray(data.conversations) ? data.conversations : [];
 }
 
-export async function fetchResearchHistory(): Promise<{
+export async function fetchResearchHistory(
+  options: RequestLifecycleOptions = {},
+): Promise<{
   jobs: ResearchJobDto[];
   missingProviders: string[];
 }> {
   const { data } = await requestJson<{
     jobs?: ResearchJobDto[];
     missingProviders?: string[];
-  }>("/research", { method: "GET" });
+  }>("/research", { method: "GET", signal: options.signal }, options.expectedUserId);
   return {
     jobs: Array.isArray(data.jobs) ? data.jobs : [],
     missingProviders: Array.isArray(data.missingProviders)
@@ -168,53 +197,68 @@ export async function fetchResearchHistory(): Promise<{
 
 export async function fetchResearchJob(
   jobId: string,
+  options: RequestLifecycleOptions = {},
 ): Promise<ResearchBundleResponse> {
   const { data } = await requestJson<ResearchBundleResponse>(
     `/research?jobId=${encodeURIComponent(jobId)}`,
-    { method: "GET" },
+    { method: "GET", signal: options.signal },
+    options.expectedUserId,
   );
   return data;
 }
 
-export async function startResearchJob(params: {
-  conversationId?: string | null;
-  applicationId?: string | null;
-  intakeContext?: ApplicationIntakeContext;
-  forceRefresh?: boolean;
-}): Promise<{ status: number; bundle: ResearchBundleResponse }> {
+export async function startResearchJob(
+  params: {
+    conversationId?: string | null;
+    applicationId?: string | null;
+    intakeContext?: ApplicationIntakeContext;
+    forceRefresh?: boolean;
+  },
+  options: RequestLifecycleOptions = {},
+): Promise<{ status: number; bundle: ResearchBundleResponse }> {
   const { status, data } = await requestJson<ResearchBundleResponse>(
     "/research/start",
     {
       method: "POST",
       body: JSON.stringify(params),
+      signal: options.signal,
     },
+    options.expectedUserId,
   );
   return { status, bundle: data };
 }
 
 export async function runResearchStep(
   jobId: string,
+  options: RequestLifecycleOptions = {},
 ): Promise<{ status: number; bundle: ResearchBundleResponse }> {
   const { status, data } = await requestJson<ResearchBundleResponse>(
     "/research/step",
     {
       method: "POST",
       body: JSON.stringify({ jobId }),
+      signal: options.signal,
     },
+    options.expectedUserId,
   );
   return { status, bundle: data };
 }
 
-export async function updateResearchRequirementTracking(params: {
-  requirementId: string;
-  userTrackingStatus: UserTrackingStatus;
-}): Promise<ResearchRequirementDto> {
+export async function updateResearchRequirementTracking(
+  params: {
+    requirementId: string;
+    userTrackingStatus: UserTrackingStatus;
+  },
+  options: RequestLifecycleOptions = {},
+): Promise<ResearchRequirementDto> {
   const { data } = await requestJson<{ requirement: ResearchRequirementDto }>(
     "/research/requirements/status",
     {
       method: "POST",
       body: JSON.stringify(params),
+      signal: options.signal,
     },
+    options.expectedUserId,
   );
   return data.requirement;
 }

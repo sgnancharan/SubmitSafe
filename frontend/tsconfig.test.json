@@ -49,6 +49,8 @@
     "src/lib/workspace/document-matching.ts",
     "src/lib/workspace/document-matching.test.ts",
     "src/lib/supabase/demo-code-helpers.ts",
-    "src/lib/supabase/demo-code.test.ts"
+    "src/lib/supabase/demo-code.test.ts",
+    "src/lib/supabase/session-isolation.ts",
+    "src/lib/supabase/session-isolation.test.ts"
   ]
 }

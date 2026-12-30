@@ -38,6 +38,8 @@ async function DashboardContent() {
 
   return (
     <DashboardApplications
+      key={user.id}
+      userId={user.id}
       initialApplications={dashboardData.applications}
       applicationTypes={dashboardData.applicationTypes}
       starterTemplates={dashboardData.starterTemplates}

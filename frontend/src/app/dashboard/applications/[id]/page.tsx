@@ -64,6 +64,8 @@ async function WorkspaceContent({
 
   return (
     <ApplicationWorkspace
+      key={user.id}
+      userId={user.id}
       data={data}
       userLabel={userLabel}
       userEmail={user.email ?? null}

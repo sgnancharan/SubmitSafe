@@ -13,6 +13,11 @@ import { RequirementsPanel } from "@/components/workspace/requirements-panel";
 import { SmartDocumentChecklist } from "@/components/workspace/smart-document-checklist";
 import { SmartFixCenter } from "@/components/workspace/smart-fix-center";
 import { WorkspaceShell } from "@/components/workspace/workspace-shell";
+import { createClient } from "@/lib/supabase/client";
+import {
+  shouldResetOnAuthStateChange,
+  shouldResetScopedChatState,
+} from "@/lib/supabase/session-isolation";
 import { getBrowserEdgeClient } from "@/lib/api/browser-edge-client";
 import { EdgeFunctionError } from "@/lib/api/edge-client";
 import {
@@ -41,10 +46,12 @@ type WorkspaceTab =
   | "settings";
 
 export function ApplicationWorkspace({
+  userId,
   data,
   userLabel = "Applicant",
   userEmail = null,
 }: {
+  userId?: string;
   data: WorkspaceBootstrapData;
   userLabel?: string;
   userEmail?: string | null;
@@ -65,12 +72,27 @@ export function ApplicationWorkspace({
   const lastAssistantQuestionRef = React.useRef<string | null>(null);
   const assistantInFlightRef = React.useRef(false);
   const activeAppIdRef = React.useRef(data.application.id);
+  const activeUserIdRef = React.useRef<string | null>(userId ?? null);
   const assistantRequestSeqRef = React.useRef(0);
-  const [trackedAppId, setTrackedAppId] = React.useState(data.application.id);
+  const [trackedScope, setTrackedScope] = React.useState<{
+    userId: string | null;
+    scopeId: string;
+  }>({
+    userId: userId ?? null,
+    scopeId: data.application.id,
+  });
 
-  // Reset controlled assistant state cleanly when switching applications.
-  if (data.application.id !== trackedAppId) {
-    setTrackedAppId(data.application.id);
+  // Reset controlled assistant state cleanly when switching users or applications.
+  if (
+    shouldResetScopedChatState(trackedScope, {
+      userId: userId ?? null,
+      scopeId: data.application.id,
+    })
+  ) {
+    setTrackedScope({
+      userId: userId ?? null,
+      scopeId: data.application.id,
+    });
     setAssistantConversation([]);
     setAssistantState("idle");
     setAssistantPrefill(null);
@@ -78,10 +100,39 @@ export function ApplicationWorkspace({
 
   React.useEffect(() => {
     activeAppIdRef.current = data.application.id;
+    activeUserIdRef.current = userId ?? null;
     assistantRequestSeqRef.current += 1;
     lastAssistantQuestionRef.current = null;
     assistantInFlightRef.current = false;
-  }, [data.application.id]);
+  }, [data.application.id, userId]);
+
+  React.useEffect(() => {
+    const supabase = createClient();
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      const nextUserId = session?.user?.id ?? null;
+      if (
+        shouldResetOnAuthStateChange({
+          event,
+          activeUserId: activeUserIdRef.current,
+          nextUserId,
+        })
+      ) {
+        activeUserIdRef.current = nextUserId;
+        assistantRequestSeqRef.current += 1;
+        lastAssistantQuestionRef.current = null;
+        assistantInFlightRef.current = false;
+        setAssistantConversation([]);
+        setAssistantState("idle");
+        setAssistantPrefill(null);
+      }
+    });
+
+    return () => {
+      subscription.unsubscribe();
+    };
+  }, []);
   const [notifications, setNotifications] = React.useState<
     OperationFeedbackItem[]
   >([]);

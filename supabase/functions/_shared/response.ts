@@ -9,8 +9,33 @@ export interface ApiErrorPayload {
   timestamp: string;
 }
 
+function mergeVaryHeaders(
+  existing: string | null,
+  required: string[],
+): string {
+  const seen = new Set<string>();
+  const result: string[] = [];
+
+  for (const rawList of [existing ?? "", ...required]) {
+    for (const part of rawList.split(",")) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        result.push(trimmed);
+      }
+    }
+  }
+
+  return result.join(", ");
+}
+
 /**
  * Builds a JSON response with resolved CORS and content-type headers.
+ * Authenticated endpoints automatically emit `Cache-Control: no-store, private`
+ * and `Vary: Origin, Authorization` so user-scoped responses cannot be cached
+ * across accounts.
  */
 export function jsonResponse<T>(
   req: Request,
@@ -22,9 +47,21 @@ export function jsonResponse<T>(
   const headers = new Headers(getCorsHeaders(req, corsOptions));
   headers.set("Content-Type", "application/json; charset=utf-8");
 
+  if (!corsOptions.publicEndpoint) {
+    headers.set("Cache-Control", "no-store, private");
+    headers.set(
+      "Vary",
+      mergeVaryHeaders(headers.get("Vary"), ["Origin", "Authorization"]),
+    );
+  }
+
   if (extraHeaders) {
     new Headers(extraHeaders).forEach((value, key) => {
-      headers.set(key, value);
+      if (key.toLowerCase() === "vary") {
+        headers.set("Vary", mergeVaryHeaders(headers.get("Vary"), [value]));
+      } else {
+        headers.set(key, value);
+      }
     });
   }
 

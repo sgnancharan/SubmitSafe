@@ -1,4 +1,5 @@
 import { getCorsHeaders, handleCorsPreflight } from "./cors.ts";
+import { errorResponse, jsonResponse } from "./response.ts";
 
 function assert(condition: boolean, message: string): asserts condition {
   if (!condition) {
@@ -106,5 +107,85 @@ Deno.test("preflight sets Access-Control-Max-Age and omits wildcard on authentic
   assert(
     res.headers.get("Access-Control-Max-Age") === "86400",
     "Expected Access-Control-Max-Age header",
+  );
+});
+
+Deno.test("authenticated JSON responses set Cache-Control: no-store, private and Vary: Origin, Authorization", async () => {
+  const req = new Request("http://localhost/functions/v1/intake-chat", {
+    method: "GET",
+    headers: { Origin: "https://submitsafe.coded.in.net" },
+  });
+
+  const okRes = jsonResponse(req, { conversations: [] }, 200);
+  assert(
+    okRes.headers.get("Cache-Control") === "no-store, private",
+    `Expected no-store, private, got ${okRes.headers.get("Cache-Control")}`,
+  );
+  const okVary = (okRes.headers.get("Vary") ?? "")
+    .split(",")
+    .map((v) => v.trim().toLowerCase());
+  assert(okVary.includes("origin"), "Expected Vary to include Origin");
+  assert(
+    okVary.includes("authorization"),
+    "Expected Vary to include Authorization",
+  );
+  assert(
+    okRes.headers.get("Access-Control-Allow-Origin") ===
+      "https://submitsafe.coded.in.net",
+    "Expected reflected production origin",
+  );
+  assert(
+    (okRes.headers.get("Content-Type") ?? "").includes("application/json"),
+    "Expected JSON content type",
+  );
+  await okRes.json();
+
+  const errRes = errorResponse(req, "UNAUTHORIZED", "Missing token", 401);
+  assert(
+    errRes.headers.get("Cache-Control") === "no-store, private",
+    "Expected errorResponse to also set no-store, private",
+  );
+  const errVary = (errRes.headers.get("Vary") ?? "")
+    .split(",")
+    .map((v) => v.trim().toLowerCase());
+  assert(
+    errVary.includes("origin") && errVary.includes("authorization"),
+    "Expected errorResponse Vary to include Origin and Authorization",
+  );
+  assert(errRes.status === 401, "Expected status 401 preserved");
+
+  const publicRes = jsonResponse(
+    req,
+    { ok: true },
+    200,
+    undefined,
+    { publicEndpoint: true },
+  );
+  assert(
+    publicRes.headers.get("Access-Control-Allow-Origin") === "*",
+    "Expected publicEndpoint wildcard CORS preserved",
+  );
+  assert(
+    publicRes.headers.get("Cache-Control") === null,
+    "Expected publicEndpoint not to force authenticated cache header",
+  );
+
+  // Comma-separated Vary in extraHeaders must split and deduplicate case-insensitively.
+  const mergedRes = jsonResponse(req, { ok: true }, 200, {
+    Vary: "Accept-Encoding, origin, X-Custom",
+  });
+  const mergedVary = (mergedRes.headers.get("Vary") ?? "")
+    .split(",")
+    .map((v) => v.trim());
+  const lowerMerged = mergedVary.map((v) => v.toLowerCase());
+  assert(
+    lowerMerged.filter((v) => v === "origin").length === 1,
+    `Expected single Origin token in Vary, got ${mergedRes.headers.get("Vary")}`,
+  );
+  assert(
+    lowerMerged.includes("authorization") &&
+      lowerMerged.includes("accept-encoding") &&
+      lowerMerged.includes("x-custom"),
+    `Expected all Vary tokens preserved, got ${mergedRes.headers.get("Vary")}`,
   );
 });
