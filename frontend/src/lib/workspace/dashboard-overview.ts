@@ -33,6 +33,11 @@ export interface DashboardAttentionItem {
   appId: string;
   appTitle: string;
   kind: "blocking" | "stale" | "warning" | "preparation";
+  /** Concise uppercase category label matching the left panel reference (e.g. "REQUIREMENTS PENDING"). */
+  categoryLabel: string;
+  /** Short honest explanation of why this application needs action. */
+  description: string;
+  /** Backward-compatible single-line summary. */
   message: string;
   action: ResumeAction;
 }
@@ -42,6 +47,7 @@ export interface DashboardRecentUpdate {
   appTitle: string;
   statusLabel: string;
   statusTone: StatusTone;
+  findingNote: string | null;
   updatedAt: string;
   href: string;
 }
@@ -290,23 +296,36 @@ function describeNextStep(
 function buildAttentionMessage(
   app: ApplicationSummary,
   classified: ClassifiedApplicationStatus,
-): { kind: DashboardAttentionItem["kind"]; message: string } | null {
+): {
+  kind: DashboardAttentionItem["kind"];
+  categoryLabel: string;
+  description: string;
+  message: string;
+} | null {
   if ((app.blocking_issue_count ?? 0) > 0) {
     const n = app.blocking_issue_count ?? 0;
     return {
       kind: "blocking",
+      categoryLabel: "Blocking issues",
+      description: `Review ${n} blocking verification finding${n === 1 ? "" : "s"} before submitting.`,
       message: `${n} blocking issue${n === 1 ? "" : "s"} in ${app.title}`,
     };
   }
   if (classified.key === "stale") {
     return {
       kind: "stale",
+      categoryLabel: "Revalidation required",
+      description:
+        "Documents changed after your last verification run. Revalidate to refresh results.",
       message: `Revalidate ${app.title} after recent document updates`,
     };
   }
   if (classified.hasZeroConfirmedRequirements) {
     return {
       kind: "preparation",
+      categoryLabel: "Requirements pending",
+      description:
+        "Confirm your application requirements before uploading documents.",
       message: `Review requirements for ${app.title}`,
     };
   }
@@ -314,6 +333,8 @@ function buildAttentionMessage(
     const n = app.warning_issue_count ?? 0;
     return {
       kind: "warning",
+      categoryLabel: "Warning review",
+      description: `Review ${n} flagged warning${n === 1 ? "" : "s"} before finalizing your packet.`,
       message: `Review ${n} warning${n === 1 ? "" : "s"} in ${app.title}`,
     };
   }
@@ -326,16 +347,46 @@ function buildAttentionMessage(
     const missing = app.confirmed_requirement_count - app.document_count;
     return {
       kind: "preparation",
+      categoryLabel: "Documents missing",
+      description: `Upload ${missing} remaining confirmed document${missing === 1 ? "" : "s"} to prepare for verification.`,
       message: `Upload ${missing} remaining document${missing === 1 ? "" : "s"} for ${app.title}`,
     };
   }
   if (!classified.isStrictlyReady && app.latest_readiness_score == null) {
     return {
       kind: "preparation",
+      categoryLabel: "Verification pending",
+      description:
+        "Your confirmed documents are ready for a deterministic readiness check.",
       message: `Run verification for ${app.title}`,
     };
   }
   return null;
+}
+
+export function formatPendingActionCount(count: number): string {
+  if (count <= 0) return "No pending actions";
+  if (count === 1) return "One pending action";
+  return `${count} pending actions`;
+}
+
+export function formatMonthDay(iso: string): string {
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) {
+    return "Date unavailable";
+  }
+  const nowYear = new Date().getFullYear();
+  if (parsed.getFullYear() === nowYear) {
+    return parsed.toLocaleDateString("en-US", {
+      month: "short",
+      day: "numeric",
+    });
+  }
+  return parsed.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
 }
 
 /**
@@ -393,6 +444,8 @@ export function buildDashboardOverview(
       appId: entry.app.id,
       appTitle: entry.app.title,
       kind: detail.kind,
+      categoryLabel: detail.categoryLabel,
+      description: detail.description,
       message: detail.message,
       action: entry.action,
     });
@@ -404,12 +457,13 @@ export function buildDashboardOverview(
         new Date(b.app.updated_at).getTime() -
         new Date(a.app.updated_at).getTime(),
     )
-    .slice(0, 4)
+    .slice(0, 3)
     .map((entry) => ({
       appId: entry.app.id,
       appTitle: entry.app.title,
       statusLabel: entry.classified.label,
       statusTone: entry.classified.tone,
+      findingNote: entry.classified.findingNote,
       updatedAt: entry.app.updated_at,
       href: `/dashboard/applications/${entry.app.id}`,
     }));

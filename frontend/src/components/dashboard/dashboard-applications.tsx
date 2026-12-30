@@ -6,7 +6,9 @@ import {
   CheckCircle2,
   CheckSquare,
   ChevronRight,
+  Clock,
   FileSearch,
+  FileText,
   FolderKanban,
   FolderLock,
   LayoutDashboard,
@@ -32,12 +34,13 @@ import {
 import {
   buildGreetingName,
   DASHBOARD_SORT_OPTIONS,
-  formatShortDate,
   type DashboardSortKey,
 } from "@/lib/workspace/dashboard-helpers";
 import {
   buildDashboardOverview,
   classifyApplicationStatus,
+  formatMonthDay,
+  formatPendingActionCount,
   type EffectiveStatusKey,
 } from "@/lib/workspace/dashboard-overview";
 import { resolveResumeAction } from "@/lib/workspace/resume-action";
@@ -490,124 +493,182 @@ export function DashboardApplications({
               </section>
             )}
 
-            {/* Needs Your Attention (deduplicated from resume card) */}
-            <section aria-labelledby="dash-attn-heading" className="space-y-2.5 pt-1">
-              <h2
-                id="dash-attn-heading"
-                className="text-[15px] font-bold tracking-tight text-ink"
+            {/* Two-Column Coordinated Panels (Phase 07D.1 — follows SUBMITSAFE_Dashboard_Panels_Reference.png) */}
+            <div className="grid gap-5 md:grid-cols-2">
+              {/* Left Panel — Needs your attention */}
+              <section
+                aria-labelledby="dash-attn-heading"
+                className="flex flex-col rounded-2xl border border-rule-strong/70 bg-card p-5 sm:p-6"
               >
-                Needs your attention
-              </h2>
+                <div className="flex items-center gap-3.5 border-b border-rule pb-4">
+                  <span
+                    aria-hidden="true"
+                    className="grid size-9 shrink-0 place-items-center rounded-lg bg-warning-bg text-warning"
+                  >
+                    <AlertTriangle className="size-[18px]" />
+                  </span>
+                  <div className="min-w-0">
+                    <h2
+                      id="dash-attn-heading"
+                      className="text-[16px] font-bold leading-tight tracking-[-0.015em] text-ink"
+                    >
+                      Needs your attention
+                    </h2>
+                    <p className="mt-0.5 text-[12.5px] text-ink-subtle">
+                      {formatPendingActionCount(overview.attentionItems.length)}
+                    </p>
+                  </div>
+                </div>
 
-              {overview.attentionItems.length === 0 ? (
-                <p className="py-1 text-sm text-ink-muted">
-                  No other applications need attention right now.
-                </p>
-              ) : (
-                <ul className="divide-y divide-rule">
-                  {overview.attentionItems.map((item) => {
-                    const dotClass =
-                      item.kind === "blocking"
-                        ? "bg-error"
-                        : item.kind === "stale" || item.kind === "warning"
-                          ? "bg-warning"
-                          : "bg-warning";
-                    return (
-                      <li
-                        key={item.id}
-                        className="flex flex-col gap-1.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
-                      >
-                        <div className="flex min-w-0 items-center gap-2.5 text-sm text-ink">
-                          <span
-                            aria-hidden="true"
-                            className={cn(
-                              "size-2 shrink-0 rounded-full",
-                              dotClass,
-                            )}
-                          />
-                          <span className="min-w-0">{item.message}</span>
-                        </div>
-                        <Link
-                          href={item.action.href}
-                          className="ml-[18px] inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-electric ss-transition hover:text-electric-hover sm:ml-0"
+                {overview.attentionItems.length === 0 ? (
+                  <div className="flex flex-1 flex-col items-start justify-center py-6">
+                    <p className="text-[13.5px] font-medium text-ink">
+                      All clear beyond your active step
+                    </p>
+                    <p className="mt-1 text-[12.5px] text-ink-muted">
+                      No other pending requirements or blocking findings right now.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="mt-4 flex flex-col divide-y divide-rule">
+                    {overview.attentionItems.map((item) => {
+                      const isBlocking = item.kind === "blocking";
+                      return (
+                        <div
+                          key={item.id}
+                          className="py-3 first:pt-1 last:pb-1"
                         >
-                          {item.action.label}
-                          <ChevronRight className="size-3.5" aria-hidden="true" />
-                        </Link>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </section>
+                          <div
+                            className={cn(
+                              "border-l-[3px] pl-4",
+                              isBlocking
+                                ? "border-l-error"
+                                : "border-l-warning",
+                            )}
+                          >
+                            <div
+                              className={cn(
+                                "font-mono text-[10.5px] font-semibold tracking-[0.06em] uppercase",
+                                isBlocking ? "text-error" : "text-warning",
+                              )}
+                            >
+                              {item.categoryLabel}
+                            </div>
+                            <h3 className="mt-1 text-[15px] font-bold tracking-tight text-ink">
+                              {item.appTitle}
+                            </h3>
+                            <p className="mt-1 max-w-sm text-[13px] leading-relaxed text-ink-muted">
+                              {item.description}
+                            </p>
+                            <Link
+                              href={item.action.href}
+                              className="mt-3.5 inline-flex h-9 items-center gap-1.5 rounded-lg bg-electric-wash px-4 text-[13px] font-semibold text-electric ss-transition hover:bg-electric-tint focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-electric"
+                            >
+                              {item.action.label}
+                              <ArrowRight
+                                className="size-3.5"
+                                aria-hidden="true"
+                              />
+                            </Link>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
 
-            {/* Recently Updated Applications (honest label based strictly on updated_at) */}
-            {overview.recentUpdates.length > 0 ? (
+              {/* Right Panel — Recently updated */}
               <section
                 aria-labelledby="dash-recent-heading"
-                className="space-y-2.5 border-t border-rule pt-5"
+                className="flex flex-col rounded-2xl border border-rule-strong/70 bg-card p-5 sm:p-6"
               >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2
-                    id="dash-recent-heading"
-                    className="text-[15px] font-bold tracking-tight text-ink"
+                <div className="flex items-center gap-3.5 border-b border-rule pb-4">
+                  <span
+                    aria-hidden="true"
+                    className="grid size-9 shrink-0 place-items-center rounded-lg bg-electric-wash text-electric"
                   >
-                    Recently updated applications
-                  </h2>
+                    <Clock className="size-[18px]" />
+                  </span>
+                  <div className="min-w-0">
+                    <h2
+                      id="dash-recent-heading"
+                      className="text-[16px] font-bold leading-tight tracking-[-0.015em] text-ink"
+                    >
+                      Recently updated
+                    </h2>
+                    <p className="mt-0.5 text-[12.5px] text-ink-subtle">
+                      Your latest applications
+                    </p>
+                  </div>
+                </div>
+
+                {overview.recentUpdates.length === 0 ? (
+                  <div className="flex flex-1 items-center py-6 text-[13px] text-ink-muted">
+                    No recently updated applications yet.
+                  </div>
+                ) : (
+                  <ul className="flex flex-1 flex-col divide-y divide-rule">
+                    {overview.recentUpdates.map((item) => (
+                      <li key={item.appId}>
+                        <Link
+                          href={item.href}
+                          className="group -mx-2 flex items-center gap-3 rounded-lg px-2 py-3.5 ss-transition hover:bg-porcelain focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-electric"
+                        >
+                          <span
+                            aria-hidden="true"
+                            className="grid size-9 shrink-0 place-items-center rounded-lg bg-porcelain-recessed text-ink-muted"
+                          >
+                            <FileText className="size-4" />
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-[14px] font-bold tracking-tight text-ink group-hover:text-electric">
+                              {item.appTitle}
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-ink-subtle">
+                              <StatusPill tone={item.statusTone}>
+                                {item.statusLabel}
+                              </StatusPill>
+                              <span className="tabular-nums">
+                                {formatMonthDay(item.updatedAt)}
+                              </span>
+                              {item.findingNote ? (
+                                <>
+                                  <span
+                                    aria-hidden="true"
+                                    className="text-rule-strong"
+                                  >
+                                    ·
+                                  </span>
+                                  <span className="font-medium text-ink-muted">
+                                    {item.findingNote}
+                                  </span>
+                                </>
+                              ) : null}
+                            </div>
+                          </div>
+                          <ChevronRight
+                            className="size-4 shrink-0 text-electric transition-transform duration-150 group-hover:translate-x-0.5"
+                            aria-hidden="true"
+                          />
+                        </Link>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                <div className="mt-auto border-t border-rule pt-4 text-center">
                   <button
                     type="button"
                     onClick={() => navigateSection("applications")}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-electric ss-transition hover:text-electric-hover"
+                    className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-electric ss-transition hover:text-electric-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-electric"
                   >
                     View all applications
                     <ArrowRight className="size-3.5" aria-hidden="true" />
                   </button>
                 </div>
-
-                <ul className="divide-y divide-rule">
-                  {overview.recentUpdates.map((item) => {
-                    const dotClass =
-                      item.statusTone === "ok"
-                        ? "bg-success"
-                        : item.statusTone === "err"
-                          ? "bg-error"
-                          : item.statusTone === "warn"
-                            ? "bg-warning"
-                            : "bg-ink-subtle/45";
-                    return (
-                      <li key={item.appId}>
-                        <Link
-                          href={item.href}
-                          className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-sm ss-transition hover:text-electric"
-                        >
-                          <div className="flex min-w-0 items-center gap-2.5 text-ink-muted">
-                            <span
-                              aria-hidden="true"
-                              className={cn(
-                                "size-2 shrink-0 rounded-full",
-                                dotClass,
-                              )}
-                            />
-                            <span className="truncate font-medium text-ink">
-                              {item.appTitle}
-                            </span>
-                            <span aria-hidden="true" className="text-rule-strong">
-                              ·
-                            </span>
-                            <span className="text-xs text-ink-subtle">
-                              {item.statusLabel}
-                            </span>
-                          </div>
-                          <span className="ml-[18px] text-xs text-ink-subtle tabular-nums sm:ml-0">
-                            Updated {formatShortDate(item.updatedAt)}
-                          </span>
-                        </Link>
-                      </li>
-                    );
-                  })}
-                </ul>
               </section>
-            ) : null}
+            </div>
           </>
         )}
       </div>

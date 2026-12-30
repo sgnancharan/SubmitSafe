@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   buildDashboardOverview,
   classifyApplicationStatus,
+  formatPendingActionCount,
 } from "./dashboard-overview";
 import type { ApplicationSummary } from "./server-queries";
 
@@ -159,8 +160,13 @@ describe("buildDashboardOverview", () => {
     assert.equal(overview.resumeTarget?.action.tab, "checklist");
     assert.equal(overview.attentionItems.length, 1);
     assert.equal(overview.attentionItems[0]?.appId, "app-custom");
+    assert.equal(overview.attentionItems[0]?.categoryLabel, "Requirements pending");
     assert.equal(overview.attentionItems[0]?.action.tab, "requirements");
+    assert.equal(formatPendingActionCount(0), "No pending actions");
+    assert.equal(formatPendingActionCount(1), "One pending action");
+    assert.equal(formatPendingActionCount(2), "2 pending actions");
     assert.equal(overview.recentUpdates.length, 3);
     assert.equal(overview.recentUpdates[0]?.appId, "app-custom");
+    assert.equal(overview.recentUpdates[1]?.findingNote, "1 advisory");
   });
 });
