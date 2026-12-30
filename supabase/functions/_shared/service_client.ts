@@ -82,6 +82,7 @@ export interface OwnedDocumentDetails {
   file_size: number;
   document_type: string;
   processing_status: string;
+  processing_started_at?: string | null;
 }
 
 /**
@@ -95,7 +96,7 @@ export async function getOwnedDocumentForProcessing(
   const { data, error } = await authContext.supabase
     .from("documents")
     .select(
-      "id, application_id, user_id, original_filename, storage_path, mime_type, file_size, document_type, processing_status",
+      "id, application_id, user_id, original_filename, storage_path, mime_type, file_size, document_type, processing_status, processing_started_at",
     )
     .eq("id", documentId)
     .eq("user_id", authContext.userId)

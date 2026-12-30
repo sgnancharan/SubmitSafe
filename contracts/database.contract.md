@@ -11,9 +11,10 @@ This document defines the canonical PostgreSQL schema, status values, ownership 
 | `requirement_templates` | System-managed (read-only) | `application_type_id -> application_types(id) ON DELETE CASCADE` |
 | `application_requirements` *(proposed migration 0004)* | User (`user_id = auth.uid()`, `SELECT`-only for users) | `(application_id, user_id) -> applications(id, user_id) ON DELETE CASCADE`; optional `source_document_id -> documents(id) ON DELETE SET NULL` |
 | `applications` | User (`user_id = auth.uid()`) | `application_type_id -> application_types(id) ON DELETE RESTRICT` |
-| `documents` | User (`user_id = auth.uid()`) | `(application_id, user_id) -> applications(id, user_id) ON DELETE CASCADE` |
+| `documents` | User (`user_id = auth.uid()`; `SELECT` + restricted `INSERT` only for `authenticated` after migration `0009`) | `(application_id, user_id) -> applications(id, user_id) ON DELETE CASCADE`; hides `processing_token`/`processing_generation` from clients; durable `deleting` state via `0010` RPCs |
 | `extraction_results` | Derived via `documents.user_id` (`SELECT`-only for users) | `document_id -> documents(id) ON DELETE CASCADE` |
 | `verification_runs` | User (`user_id = auth.uid()`, `SELECT`-only for users) | `(application_id, user_id) -> applications(id, user_id) ON DELETE CASCADE` |
+| `application_analysis_locks` *(proposed migrations 0005, 0007)* | Internal server lock (`service_role` RPCs only; no `PUBLIC`/`anon`/`authenticated` access) | `(application_id, user_id) -> applications(id, user_id) ON DELETE CASCADE`; PK `application_id`; `lock_token`, `lock_generation`, fenced `persist_fenced_verification_run` |
 | `verification_findings` | Derived via `verification_runs.user_id` (`SELECT`-only for users) | `verification_run_id -> verification_runs(id) ON DELETE CASCADE`; optional `document_id -> documents(id) ON DELETE CASCADE`; optional `requirement_template_id -> requirement_templates(id) ON DELETE SET NULL` |
 
 ## Contract Rules for API & Frontend Callers
@@ -39,9 +40,11 @@ This document defines the canonical PostgreSQL schema, status values, ownership 
 ## Status & Enum Values
 
 - **`applications.status`**: `draft` | `collecting_documents` | `verifying` | `ready` | `needs_attention` | `archived`
-- **`documents.processing_status`**: `pending_upload` | `uploaded` | `processing` | `extracted` | `failed`
+- **`documents.processing_status`**: `pending_upload` | `uploaded` | `processing` | `extracted` | `failed` | `deleting` *(migration `0010`: durable terminal state prior to Storage + DB deletion; extraction permanently rejected regardless of lease age; managed via `service_role`-only `begin_document_deletion_fenced`, `renew_document_deletion_lock`, `release_document_deletion_lock_fenced`)*
 - **`extraction_results.extraction_status`**: `pending` | `processing` | `succeeded` | `failed`
 - **`application_requirements.status`**: `proposed` | `confirmed` | `rejected`
+- **`application_requirements.provenance_status`** *(proposed migration 0008)*: `ai_proposed` | `user_confirmed` | `verified_official` | `rejected` (`proposed` => `ai_proposed`, `rejected` => `rejected`, `confirmed` => `user_confirmed` | `verified_official`; `verified_official` requires non-NULL `https://` `official_source_url`; `accepted_formats` is non-NULL, non-empty, NULL-free subset of `['application/pdf','image/jpeg','image/png','image/webp']`)
+- **`requirement_templates.provenance_status`** *(proposed migration 0008)*: `verified_official` | `starter_unverified` (`verified_official` requires both non-NULL `https://` `official_source_url` and `source_verified_at`; starter templates remain `starter_unverified` unverified guidance)
 - **`verification_runs.status`**: `queued` | `running` | `completed` | `failed` (`is_stale` + `invalidated_at` track invalidated runs while preserving history)
 - **`verification_runs.overall_readiness`**: `pending` | `ready` | `needs_attention` | `incomplete` | `not_ready`
 - **`verification_findings.finding_type`**: `missing_document` | `expired_document` | `name_mismatch` | `date_inconsistency` | `unreadable_document` | `incomplete_information` | `requirement_not_met` | `other`

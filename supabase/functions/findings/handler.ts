@@ -153,7 +153,8 @@ export async function handleFindingsRequest(
 
   if (userReviewStatus === "resolved") {
     // Check if a newer completed, non-stale verification run already verified this issue away.
-    const { data: newerRuns } = await authResult.context.supabase
+    const { data: newerRuns, error: newerRunsErr } = await authResult.context
+      .supabase
       .from("verification_runs")
       .select("id, status, is_stale, created_at")
       .eq("application_id", runRow.application_id)
@@ -164,16 +165,46 @@ export async function handleFindingsRequest(
       .order("created_at", { ascending: false })
       .limit(1);
 
+    if (newerRunsErr) {
+      return errorResponse(
+        req,
+        "QUERY_FAILED",
+        "Unable to verify whether this finding cleared in the latest run.",
+        500,
+      );
+    }
+
     const latestNewerRun = (newerRuns ?? [])[0] as { id: string } | undefined;
 
     let verifiedClearedByRevalidation = false;
     if (latestNewerRun) {
-      const { data: recurring } = await authResult.context.supabase
+      let recurringQuery = authResult.context.supabase
         .from("verification_findings")
         .select("id")
         .eq("verification_run_id", latestNewerRun.id)
-        .eq("finding_type", findingRow.finding_type)
+        .eq("finding_type", findingRow.finding_type);
+
+      if (findingRow.document_id !== null) {
+        recurringQuery = recurringQuery.eq(
+          "document_id",
+          findingRow.document_id,
+        );
+      } else {
+        recurringQuery = recurringQuery.is("document_id", null);
+      }
+
+      const { data: recurring, error: recurringErr } = await recurringQuery
         .limit(1);
+
+      if (recurringErr) {
+        return errorResponse(
+          req,
+          "QUERY_FAILED",
+          "Unable to verify whether this finding cleared in the latest run.",
+          500,
+        );
+      }
+
       verifiedClearedByRevalidation = (recurring ?? []).length === 0;
     }
 

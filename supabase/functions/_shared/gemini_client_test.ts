@@ -140,3 +140,285 @@ Deno.test("deleteGeminiFile calls DELETE with x-goog-api-key", async () => {
   assert(method === "DELETE", "Expected DELETE method");
   assert(deletedUrl.endsWith("/v1beta/files/abc123"), "Expected file path");
 });
+
+Deno.test("BH-04: upload_start timeout aborts cleanly, never retries blindly, and leaks no secrets", async () => {
+  const { GeminiRequestError } = await import("./gemini_client.ts");
+  let attempts = 0;
+  let aborted = false;
+
+  const mockFetch: typeof fetch = (_input, init) => {
+    attempts++;
+    return new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => {
+        aborted = true;
+        reject(new DOMException("Aborted", "AbortError"));
+      }, { once: true });
+    });
+  };
+
+  const stream = new ReadableStream<Uint8Array>({
+    start(c) {
+      c.enqueue(new Uint8Array([1, 2, 3]));
+      c.close();
+    },
+  });
+
+  let caught: unknown;
+  try {
+    await uploadFileResumableToGemini(
+      {
+        stream,
+        contentLength: 3,
+        mimeType: "application/pdf",
+        displayName: "doc-1",
+      },
+      {
+        fetchFn: mockFetch,
+        apiKey: "super-secret-key",
+        model: "gemini-3.5-flash-lite",
+        uploadStartTimeoutMs: 25,
+      },
+    );
+  } catch (err) {
+    caught = err;
+  }
+
+  await stream.cancel().catch(() => {});
+  assert(aborted, "Expected AbortSignal to fire during upload_start");
+  assert(attempts === 1, `Expected 1 attempt on timeout, got ${attempts}`);
+  assert(
+    caught instanceof GeminiRequestError &&
+      caught.kind === "timeout" &&
+      caught.operation === "upload_start" &&
+      !caught.message.includes("super-secret-key"),
+    "Expected safe typed timeout error for upload_start",
+  );
+});
+
+Deno.test("BH-04: upload_chunk timeout aborts non-idempotent upload without retrying or leaking upload URL", async () => {
+  const { GeminiRequestError } = await import("./gemini_client.ts");
+  let uploadAttempts = 0;
+  let chunkAborted = false;
+  const secretUploadUrl = "https://upload.example/secret-session-token-xyz";
+
+  const mockFetch: typeof fetch = (input, init) => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (url.endsWith("/upload/v1beta/files")) {
+      return Promise.resolve(
+        new Response(null, {
+          status: 200,
+          headers: { "x-goog-upload-url": secretUploadUrl },
+        }),
+      );
+    }
+    uploadAttempts++;
+    return new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => {
+        chunkAborted = true;
+        reject(new DOMException("Aborted", "AbortError"));
+      }, { once: true });
+    });
+  };
+
+  const stream = new ReadableStream<Uint8Array>({
+    start(c) {
+      c.enqueue(new Uint8Array([1, 2, 3, 4]));
+      c.close();
+    },
+  });
+
+  let caught: unknown;
+  try {
+    await uploadFileResumableToGemini(
+      {
+        stream,
+        contentLength: 4,
+        mimeType: "application/pdf",
+        displayName: "doc-2",
+      },
+      {
+        fetchFn: mockFetch,
+        apiKey: "fake-key",
+        model: "gemini-3.5-flash-lite",
+        uploadChunkTimeoutMs: 25,
+      },
+    );
+  } catch (err) {
+    caught = err;
+  }
+
+  assert(chunkAborted, "Expected AbortSignal to fire during upload_chunk");
+  assert(
+    uploadAttempts === 1,
+    `Expected single non-idempotent chunk attempt, got ${uploadAttempts}`,
+  );
+  assert(
+    caught instanceof GeminiRequestError &&
+      caught.kind === "timeout" &&
+      caught.operation === "upload_chunk" &&
+      !caught.message.includes(secretUploadUrl),
+    "Expected safe typed timeout error without leaking upload URL",
+  );
+});
+
+Deno.test("BH-04: generateContent distinguishes timeout, caller cancellation, HTTP error, and network failure", async () => {
+  const { GeminiRequestError } = await import("./gemini_client.ts");
+
+  // 1. Timeout (no blind retry)
+  let timeoutAttempts = 0;
+  const timeoutFetch: typeof fetch = (_input, init) => {
+    timeoutAttempts++;
+    return new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => {
+        reject(new DOMException("Aborted", "AbortError"));
+      }, { once: true });
+    });
+  };
+  let err1: unknown;
+  try {
+    await generateStructuredJson(
+      {
+        systemInstruction: "s",
+        prompt: "p",
+        responseSchema: { type: "OBJECT" },
+        timeoutMs: 25,
+      },
+      {
+        fetchFn: timeoutFetch,
+        apiKey: "fake-key",
+        model: "gemini-3.5-flash-lite",
+      },
+    );
+  } catch (err) {
+    err1 = err;
+  }
+  assert(
+    timeoutAttempts === 1 &&
+      err1 instanceof GeminiRequestError &&
+      err1.kind === "timeout",
+    "Expected single-attempt timeout error on generate",
+  );
+
+  // 2. Caller cancellation (aborts immediately, no retry)
+  let cancelAttempts = 0;
+  const caller = new AbortController();
+  const cancelFetch: typeof fetch = (_input, init) => {
+    cancelAttempts++;
+    return new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => {
+        reject(new DOMException("Caller abort", "AbortError"));
+      }, { once: true });
+      setTimeout(() => caller.abort(), 10);
+    });
+  };
+  let err2: unknown;
+  try {
+    await generateStructuredJson(
+      {
+        systemInstruction: "s",
+        prompt: "p",
+        responseSchema: { type: "OBJECT" },
+        timeoutMs: 500,
+        signal: caller.signal,
+      },
+      {
+        fetchFn: cancelFetch,
+        apiKey: "fake-key",
+        model: "gemini-3.5-flash-lite",
+      },
+    );
+  } catch (err) {
+    err2 = err;
+  }
+  assert(
+    cancelAttempts === 1 &&
+      err2 instanceof GeminiRequestError &&
+      err2.kind === "cancelled",
+    "Expected single-attempt cancelled error on caller abort",
+  );
+
+  // 3. HTTP error
+  let err3: unknown;
+  try {
+    await generateStructuredJson(
+      {
+        systemInstruction: "s",
+        prompt: "p",
+        responseSchema: { type: "OBJECT" },
+      },
+      {
+        fetchFn: () => Promise.resolve(new Response("bad", { status: 400 })),
+        apiKey: "fake-key",
+        model: "gemini-3.5-flash-lite",
+      },
+    );
+  } catch (err) {
+    err3 = err;
+  }
+  assert(
+    err3 instanceof GeminiRequestError &&
+      err3.kind === "http" &&
+      err3.status === 400,
+    "Expected typed HTTP error",
+  );
+
+  // 4. Network error (retries up to maxAttempts and surfaces kind='network')
+  let netAttempts = 0;
+  let err4: unknown;
+  try {
+    await generateStructuredJson(
+      {
+        systemInstruction: "s",
+        prompt: "p",
+        responseSchema: { type: "OBJECT" },
+      },
+      {
+        fetchFn: () => {
+          netAttempts++;
+          return Promise.reject(new TypeError("socket hang up"));
+        },
+        apiKey: "fake-key",
+        model: "gemini-3.5-flash-lite",
+      },
+    );
+  } catch (err) {
+    err4 = err;
+  }
+  assert(
+    netAttempts === 3 &&
+      err4 instanceof GeminiRequestError &&
+      err4.kind === "network",
+    `Expected 3 attempts and kind='network', got attempts=${netAttempts}`,
+  );
+});
+
+Deno.test("BH-04: deleteGeminiFile enforces bounded AbortController timeout", async () => {
+  const { GeminiRequestError } = await import("./gemini_client.ts");
+  let aborted = false;
+  let caught: unknown;
+
+  try {
+    await deleteGeminiFile("files/slow-cleanup", {
+      apiKey: "fake-key",
+      model: "gemini-3.5-flash-lite",
+      deleteTimeoutMs: 25,
+      fetchFn: (_input, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            aborted = true;
+            reject(new DOMException("Aborted", "AbortError"));
+          }, { once: true });
+        }),
+    });
+  } catch (err) {
+    caught = err;
+  }
+
+  assert(aborted, "Expected deleteGeminiFile to abort on timeout");
+  assert(
+    caught instanceof GeminiRequestError &&
+      caught.kind === "timeout" &&
+      caught.operation === "delete",
+    "Expected typed timeout error from deleteGeminiFile",
+  );
+});

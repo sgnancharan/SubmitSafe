@@ -5,10 +5,15 @@ import {
   extractProposedRequirements,
   type PipelineDeps,
 } from "../_shared/extraction_pipeline.ts";
+import {
+  enforceGeminiRateLimit,
+  type RateLimitEnforceFn,
+} from "../_shared/rate_limit.ts";
 import { errorResponse, jsonResponse } from "../_shared/response.ts";
 import {
   assertOwnedApplication,
   createServiceRoleClient,
+  getOwnedDocumentForProcessing,
 } from "../_shared/service_client.ts";
 import { isValidUuid, parseJsonBody } from "../_shared/validation.ts";
 
@@ -17,6 +22,7 @@ const MAX_GUIDELINE_TEXT_CHARS = 50_000;
 export interface RequirementsHandlerDeps extends PipelineDeps {
   authenticateFn?: (req: Request) => Promise<AuthResult>;
   serviceClientFactory?: () => SupabaseClient;
+  rateLimitFn?: RateLimitEnforceFn;
 }
 
 /**
@@ -134,6 +140,61 @@ export async function handleRequirementsRequest(
     );
   }
 
+  if (sourceType === "document") {
+    try {
+      const sourceDoc = await getOwnedDocumentForProcessing(
+        authResult.context,
+        documentId as string,
+      );
+      if (sourceDoc.application_id !== applicationId) {
+        return errorResponse(
+          req,
+          "NOT_FOUND",
+          "Source document not found or does not belong to this application.",
+          404,
+        );
+      }
+      if (sourceDoc.processing_status === "deleting") {
+        return errorResponse(
+          req,
+          "DOCUMENT_DELETING",
+          "Source document is pending deletion and cannot be processed.",
+          409,
+          { retryable: true },
+        );
+      }
+    } catch {
+      return errorResponse(
+        req,
+        "NOT_FOUND",
+        "Source document not found or does not belong to this application.",
+        404,
+      );
+    }
+  }
+
+  let serviceClient: SupabaseClient;
+  try {
+    serviceClient = (deps.serviceClientFactory ?? createServiceRoleClient)();
+  } catch {
+    return errorResponse(
+      req,
+      "SERVER_MISCONFIGURED",
+      "Server runtime configuration is incomplete.",
+      500,
+    );
+  }
+
+  const rateLimited = await (deps.rateLimitFn ?? enforceGeminiRateLimit)(
+    req,
+    serviceClient,
+    authResult.context.userId,
+    "gemini_extract",
+  );
+  if (rateLimited) {
+    return rateLimited;
+  }
+
   try {
     const { requirements, model } = await extractProposedRequirements(
       authResult.context,
@@ -195,6 +256,12 @@ export async function handleRequirementsRequest(
         title: item.title,
         description: item.description,
         required_document_type: item.requiredDocumentType,
+        is_mandatory: item.isMandatory,
+        accepted_formats: item.acceptedFormats,
+        validity_guidance: item.validityGuidance,
+        official_source_url: item.officialSourceUrl,
+        obtain_instructions: item.obtainInstructions,
+        provenance_status: "ai_proposed",
         validation_rules: item.validationRules,
         source_reference: item.sourceQuote,
         status: "proposed",
@@ -213,18 +280,6 @@ export async function handleRequirementsRequest(
       });
     }
 
-    let serviceClient: SupabaseClient;
-    try {
-      serviceClient = (deps.serviceClientFactory ?? createServiceRoleClient)();
-    } catch {
-      return errorResponse(
-        req,
-        "SERVER_MISCONFIGURED",
-        "Server runtime configuration is incomplete.",
-        500,
-      );
-    }
-
     // Write only after RLS ownership verification of application + optional source document.
     const { data: savedRows, error: upsertError } = await serviceClient
       .from("application_requirements")
@@ -232,7 +287,7 @@ export async function handleRequirementsRequest(
         onConflict: "application_id,code",
       })
       .select(
-        "id, application_id, source_document_id, code, title, description, required_document_type, validation_rules, source_reference, status, confirmed_at, created_at, updated_at",
+        "id, application_id, source_document_id, code, title, description, required_document_type, is_mandatory, accepted_formats, validity_guidance, official_source_url, obtain_instructions, provenance_status, validation_rules, source_reference, status, confirmed_at, created_at, updated_at",
       );
 
     if (upsertError || !savedRows) {
@@ -266,11 +321,36 @@ export async function handleRequirementsRequest(
         404,
       );
     }
+    if (message === "DOCUMENT_DELETING") {
+      return errorResponse(
+        req,
+        "DOCUMENT_DELETING",
+        "Source document is pending deletion and cannot be processed.",
+        409,
+        { retryable: true },
+      );
+    }
     if (message === "FILE_TOO_LARGE_FOR_EDGE_PROCESSING") {
       return errorResponse(
         req,
         "FILE_TOO_LARGE",
         "Guideline document exceeds the 15 MiB Edge processing limit.",
+        422,
+      );
+    }
+    if (message === "DOCUMENT_SIGNATURE_MISMATCH") {
+      return errorResponse(
+        req,
+        "UNSUPPORTED_MEDIA_TYPE",
+        "Uploaded document content does not match a supported file signature.",
+        415,
+      );
+    }
+    if (message === "UNSUPPORTED_DOCUMENT_MIME_TYPE") {
+      return errorResponse(
+        req,
+        "UNSUPPORTED_MEDIA_TYPE",
+        "Document MIME type is not supported for requirement extraction.",
         422,
       );
     }

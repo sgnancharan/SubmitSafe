@@ -1,17 +1,37 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { runApplicationAnalysis } from "../_shared/analysis_service.ts";
+import {
+  AnalysisInProgressError,
+  StaleAnalysisLockError,
+} from "../_shared/analysis_lock.ts";
+import { StaleExtractionLockError } from "../_shared/extraction_pipeline.ts";
+import {
+  AnalysisContinuationRequiredError,
+  runApplicationAnalysis,
+} from "../_shared/analysis_service.ts";
 import { type AuthResult, requireAuthenticatedUser } from "../_shared/auth.ts";
 import { handleCorsPreflight } from "../_shared/cors.ts";
 import type { PipelineDeps } from "../_shared/extraction_pipeline.ts";
+import {
+  enforceGeminiRateLimit,
+  type RateLimitEnforceFn,
+} from "../_shared/rate_limit.ts";
 import { errorResponse, jsonResponse } from "../_shared/response.ts";
-import { createServiceRoleClient } from "../_shared/service_client.ts";
+import {
+  assertOwnedApplication,
+  createServiceRoleClient,
+} from "../_shared/service_client.ts";
 import { isValidUuid, parseJsonBody } from "../_shared/validation.ts";
 
 export interface RevalidateHandlerDeps extends PipelineDeps {
   authenticateFn?: (req: Request) => Promise<AuthResult>;
   serviceClientFactory?: () => SupabaseClient;
+  rateLimitFn?: RateLimitEnforceFn;
   analysisRunner?: typeof runApplicationAnalysis;
   todayIso?: string;
+  executionBudgetMs?: number;
+  minExtractionBudgetMs?: number;
+  maxExtractionsPerRun?: number;
+  nowMs?: () => number;
 }
 
 /**
@@ -53,11 +73,16 @@ export async function handleRevalidateRequest(
     return parsed.response;
   }
 
-  if ("user_id" in parsed.data || "userId" in parsed.data) {
+  if (
+    "user_id" in parsed.data ||
+    "userId" in parsed.data ||
+    "lockToken" in parsed.data ||
+    "lock_token" in parsed.data
+  ) {
     return errorResponse(
       req,
       "FORBIDDEN_FIELD",
-      "Client-supplied user identifiers are not permitted.",
+      "Client-supplied user identifiers or lock tokens are not permitted.",
       400,
     );
   }
@@ -85,6 +110,27 @@ export async function handleRevalidateRequest(
   }
 
   try {
+    await assertOwnedApplication(authResult.context, applicationId);
+  } catch {
+    return errorResponse(
+      req,
+      "NOT_FOUND",
+      "Application not found or access denied.",
+      404,
+    );
+  }
+
+  const rateLimited = await (deps.rateLimitFn ?? enforceGeminiRateLimit)(
+    req,
+    serviceClient,
+    authResult.context.userId,
+    "gemini_extract",
+  );
+  if (rateLimited) {
+    return rateLimited;
+  }
+
+  try {
     const runner = deps.analysisRunner ?? runApplicationAnalysis;
     const result = await runner(
       authResult.context,
@@ -93,6 +139,10 @@ export async function handleRevalidateRequest(
         forceReextract: false,
         invalidatePreviousRuns: true,
         todayIso: deps.todayIso,
+        executionBudgetMs: deps.executionBudgetMs,
+        minExtractionBudgetMs: deps.minExtractionBudgetMs,
+        maxExtractionsPerRun: deps.maxExtractionsPerRun,
+        nowMs: deps.nowMs,
       },
       serviceClient,
       deps,
@@ -105,6 +155,29 @@ export async function handleRevalidateRequest(
         : "manual",
     });
   } catch (err) {
+    if (err instanceof AnalysisContinuationRequiredError) {
+      return jsonResponse(
+        req,
+        {
+          status: "partial",
+          code: "ANALYSIS_CONTINUATION_REQUIRED",
+          retryable: true,
+          applicationId: err.details.applicationId,
+          processedCount: err.details.processedCount,
+          reusedCount: err.details.reusedCount,
+          remainingDocumentCount: err.details.remainingDocumentIds.length,
+          remainingDocumentIds: err.details.remainingDocumentIds,
+          totalDocuments: err.details.totalDocuments,
+          suggestedRetryPayload: {
+            applicationId: err.details.applicationId,
+            forceReextract: false,
+          },
+          message:
+            "Partial extraction progress was saved without altering the current verification run. Retry revalidation to finish remaining documents.",
+        },
+        202,
+      );
+    }
     const msg = err instanceof Error ? err.message : "";
     if (msg.includes("not found or not owned")) {
       return errorResponse(
@@ -112,6 +185,54 @@ export async function handleRevalidateRequest(
         "NOT_FOUND",
         "Application not found or access denied.",
         404,
+      );
+    }
+    if (
+      err instanceof AnalysisInProgressError || msg === "ANALYSIS_IN_PROGRESS"
+    ) {
+      const expiresAt = err instanceof AnalysisInProgressError
+        ? err.expiresAt
+        : null;
+      return errorResponse(
+        req,
+        "ANALYSIS_IN_PROGRESS",
+        "An analysis or revalidation run is already in progress for this application. Retry shortly.",
+        409,
+        expiresAt
+          ? { retryable: true, lockExpiresAt: expiresAt }
+          : { retryable: true },
+      );
+    }
+    if (
+      err instanceof StaleAnalysisLockError ||
+      err instanceof StaleExtractionLockError ||
+      msg === "STALE_ANALYSIS_LOCK" ||
+      msg === "STALE_EXTRACTION_LOCK"
+    ) {
+      return errorResponse(
+        req,
+        "ANALYSIS_LOCK_LOST",
+        "This revalidation lease expired or was reclaimed by a newer run. Please retry.",
+        409,
+        { retryable: true },
+      );
+    }
+    if (msg === "DOCUMENT_DELETING") {
+      return errorResponse(
+        req,
+        "DOCUMENT_DELETING",
+        "One or more documents are pending deletion. Finish deleting them before revalidating.",
+        409,
+        { retryable: true },
+      );
+    }
+    if (msg === "EXTRACTION_IN_PROGRESS") {
+      return errorResponse(
+        req,
+        "EXTRACTION_IN_PROGRESS",
+        "One or more documents are currently extracting. Retry revalidation after extraction finishes.",
+        409,
+        { retryable: true },
       );
     }
     if (msg === "UNCONFIRMED_REQUIREMENTS_PENDING") {

@@ -53,6 +53,15 @@ function createMockClients(options?: {
   let serviceClientInvoked = false;
 
   const mockUserSupabase = {
+    storage: {
+      from: () => ({
+        createSignedUrl: () =>
+          Promise.resolve({
+            data: { signedUrl: "https://signed.example/doc" },
+            error: null,
+          }),
+      }),
+    },
     from: (table: string) => {
       if (table === "applications") {
         return {
@@ -122,6 +131,20 @@ function createMockClients(options?: {
   } as unknown as SupabaseClient;
 
   const mockServiceSupabase = {
+    rpc: (fnName: string) => {
+      if (fnName === "consume_gemini_rate_limits") {
+        return Promise.resolve({
+          data: [{
+            allowed: true,
+            blocked_bucket: null,
+            current_count: 1,
+            retry_after_seconds: 0,
+          }],
+          error: null,
+        });
+      }
+      return Promise.resolve({ data: null, error: { message: "unknown rpc" } });
+    },
     from: (table: string) => {
       if (table === "application_requirements") {
         return {
@@ -373,4 +396,314 @@ Deno.test("requirements/extract rejects cross-application source documents witho
     !mocks.wasServiceClientInvoked(),
     "service_role must not run when source document belongs to another application",
   );
+});
+
+Deno.test("requirements/extract returns 422 UNSUPPORTED_MEDIA_TYPE for unsupported document MIME type", async () => {
+  const UNSUPPORTED_DOC_ID = "77777777-7777-4777-8777-777777777777";
+  const mocks = createMockClients({
+    docsById: {
+      [UNSUPPORTED_DOC_ID]: {
+        id: UNSUPPORTED_DOC_ID,
+        application_id: VALID_APP_ID,
+        user_id: VALID_USER_ID,
+        original_filename: "notes.txt",
+        storage_path: `${VALID_USER_ID}/${VALID_APP_ID}/notes.txt`,
+        mime_type: "text/plain",
+        file_size: 256,
+        document_type: "unknown",
+        processing_status: "uploaded",
+      },
+    },
+  });
+
+  const req = new Request(
+    "http://localhost/functions/v1/requirements/extract",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        applicationId: VALID_APP_ID,
+        sourceType: "document",
+        documentId: UNSUPPORTED_DOC_ID,
+      }),
+    },
+  );
+
+  const res = await handleRequirementsRequest(req, {
+    authenticateFn: () => Promise.resolve({ ok: true, context: mocks.authCtx }),
+    serviceClientFactory: mocks.serviceClientFactory,
+  });
+
+  assert(res.status === 422, `Expected 422, got ${res.status}`);
+  const body = await res.json();
+  assert(
+    body.error.code === "UNSUPPORTED_MEDIA_TYPE",
+    `Expected UNSUPPORTED_MEDIA_TYPE, got ${body.error.code}`,
+  );
+  assert(
+    !mocks.wasServiceClientInvoked(),
+    "service_role must not run for unsupported MIME types",
+  );
+});
+
+Deno.test("requirements/extract keeps literally verified https URL from text and strips hallucinated URLs", async () => {
+  const mocks = createMockClients();
+
+  const mockFetch: typeof fetch = () =>
+    Promise.resolve(
+      Response.json({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    requirements: [
+                      {
+                        title: "Official Passport",
+                        description: "Verify identity and citizenship.",
+                        requiredDocumentType: "passport",
+                        isMandatory: true,
+                        acceptedFormats: ["application/pdf", "invalid/type"],
+                        validityGuidance:
+                          "Valid for at least 6 months beyond entry.",
+                        officialSourceUrl:
+                          "https://travel.example.gov/passports/rules",
+                        obtainInstructions:
+                          "Apply through your national passport office.",
+                        mustBeUnexpired: true,
+                      },
+                      {
+                        title: "Hallucinated Portal Form",
+                        description: "Upload supplement.",
+                        requiredDocumentType: "visa_form",
+                        isMandatory: false,
+                        acceptedFormats: [],
+                        officialSourceUrl:
+                          "https://invented-hallucinated-url.example/fake",
+                        obtainInstructions: "Download from official portal.",
+                        mustBeUnexpired: false,
+                      },
+                    ],
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    );
+
+  const req = new Request(
+    "http://localhost/functions/v1/requirements/extract",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        applicationId: VALID_APP_ID,
+        sourceType: "text",
+        guidelineText:
+          "Official passport rules are published at https://travel.example.gov/passports/rules for applicants.",
+      }),
+    },
+  );
+
+  const res = await handleRequirementsRequest(req, {
+    authenticateFn: () => Promise.resolve({ ok: true, context: mocks.authCtx }),
+    serviceClientFactory: mocks.serviceClientFactory,
+    gemini: {
+      fetchFn: mockFetch,
+      apiKey: "test-gemini-key",
+      model: "gemini-3.5-flash-lite",
+    },
+  });
+
+  assert(res.status === 200, `Expected 200, got ${res.status}`);
+  assert(
+    mocks.upsertedRows.length === 2,
+    `Expected 2 upserted rows, got ${mocks.upsertedRows.length}`,
+  );
+  assert(
+    mocks.upsertedRows[0].official_source_url ===
+      "https://travel.example.gov/passports/rules",
+    "Expected literally present https URL to be preserved",
+  );
+  assert(
+    Array.isArray(mocks.upsertedRows[0].accepted_formats) &&
+      mocks.upsertedRows[0].accepted_formats.length === 1 &&
+      mocks.upsertedRows[0].accepted_formats[0] === "application/pdf",
+    "Expected invalid MIME entry stripped while keeping valid application/pdf",
+  );
+  assert(
+    mocks.upsertedRows[0].provenance_status === "ai_proposed",
+    "Expected provenance_status=ai_proposed",
+  );
+  assert(
+    mocks.upsertedRows[1].official_source_url === null,
+    "Expected hallucinated URL not in source text to be stripped to null",
+  );
+  assert(
+    mocks.upsertedRows[1].is_mandatory === false,
+    "Expected is_mandatory=false preserved",
+  );
+  assert(
+    Array.isArray(mocks.upsertedRows[1].accepted_formats) &&
+      mocks.upsertedRows[1].accepted_formats.length === 4,
+    "Expected empty acceptedFormats fallback to 4 non-empty supported MIME defaults",
+  );
+});
+
+Deno.test("requirements/extract forces official_source_url=null for binary document uploads", async () => {
+  const mocks = createMockClients({
+    docsById: {
+      [VALID_DOC_ID]: {
+        id: VALID_DOC_ID,
+        application_id: VALID_APP_ID,
+        user_id: VALID_USER_ID,
+        original_filename: "guidelines.pdf",
+        storage_path: `${VALID_USER_ID}/${VALID_APP_ID}/guidelines.pdf`,
+        mime_type: "application/pdf",
+        file_size: 4,
+        document_type: "unknown",
+        processing_status: "uploaded",
+      },
+    },
+  });
+
+  const mockFetch: typeof fetch = (url, init) => {
+    const target = String(url);
+    if (target.includes("upload/v1beta/files")) {
+      return Promise.resolve(
+        new Response(null, {
+          status: 200,
+          headers: { "X-Goog-Upload-URL": "https://upload.example/resumable" },
+        }),
+      );
+    }
+    if (target === "https://upload.example/resumable") {
+      return Promise.resolve(
+        Response.json({
+          file: {
+            name: "files/guideline-1",
+            uri:
+              "https://generativelanguage.googleapis.com/v1beta/files/guideline-1",
+            mimeType: "application/pdf",
+          },
+        }),
+      );
+    }
+    if (init?.method === "DELETE") {
+      return Promise.resolve(new Response(null, { status: 200 }));
+    }
+    return Promise.resolve(
+      Response.json({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    requirements: [
+                      {
+                        title: "Official Passport",
+                        description: "Identity verification.",
+                        requiredDocumentType: "passport",
+                        officialSourceUrl:
+                          "https://unverified-from-binary-pdf.example/doc",
+                      },
+                    ],
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    );
+  };
+
+  const req = new Request(
+    "http://localhost/functions/v1/requirements/extract",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        applicationId: VALID_APP_ID,
+        sourceType: "document",
+        documentId: VALID_DOC_ID,
+      }),
+    },
+  );
+
+  const res = await handleRequirementsRequest(req, {
+    authenticateFn: () => Promise.resolve({ ok: true, context: mocks.authCtx }),
+    serviceClientFactory: mocks.serviceClientFactory,
+    fetchFn: () =>
+      Promise.resolve(
+        new Response(new Uint8Array([37, 80, 68, 70, 45]), {
+          status: 200,
+          headers: { "Content-Length": "5", "Content-Type": "application/pdf" },
+        }),
+      ),
+    gemini: {
+      fetchFn: mockFetch,
+      apiKey: "test-gemini-key",
+      model: "gemini-3.5-flash-lite",
+    },
+  });
+
+  assert(res.status === 200, `Expected 200, got ${res.status}`);
+  assert(
+    mocks.upsertedRows[0].official_source_url === null,
+    "Binary guideline extraction must force official_source_url=null since Edge Runtime cannot independently verify URLs in binary files",
+  );
+});
+
+Deno.test("BH-02: POST /requirements/extract returns 429 RATE_LIMITED before invoking Gemini", async () => {
+  const mocks = createMockClients();
+  let geminiCalled = false;
+  const deniedClient = {
+    rpc: () =>
+      Promise.resolve({
+        data: [{
+          allowed: false,
+          blocked_bucket: "gemini_extract",
+          current_count: 10,
+          retry_after_seconds: 25,
+        }],
+        error: null,
+      }),
+  } as unknown as SupabaseClient;
+
+  const res = await handleRequirementsRequest(
+    new Request("http://localhost/functions/v1/requirements/extract", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        applicationId: VALID_APP_ID,
+        sourceType: "text",
+        guidelineText:
+          "Applicants must provide a valid passport and recent bank statement.",
+      }),
+    }),
+    {
+      authenticateFn: () =>
+        Promise.resolve({ ok: true, context: mocks.authCtx }),
+      serviceClientFactory: () => deniedClient,
+      gemini: {
+        fetchFn: () => {
+          geminiCalled = true;
+          return Promise.reject(new Error("Should not call Gemini"));
+        },
+        apiKey: "test-key",
+        model: "gemini-3.5-flash-lite",
+      },
+    },
+  );
+
+  assert(
+    res.status === 429 && !geminiCalled,
+    `Expected 429 before Gemini, got ${res.status}`,
+  );
+  assert(res.headers.get("Retry-After") === "25", "Expected Retry-After: 25");
 });

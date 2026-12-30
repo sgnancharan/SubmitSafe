@@ -1,14 +1,26 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
+  acquireApplicationAnalysisLock,
+  releaseApplicationAnalysisLock,
+  renewApplicationAnalysisLock,
+} from "../_shared/analysis_lock.ts";
+import {
   type AuthenticatedContext,
   type AuthResult,
   requireAuthenticatedUser,
 } from "../_shared/auth.ts";
 import { handleCorsPreflight } from "../_shared/cors.ts";
 import {
+  EXTRACTION_LOCK_LEASE_SECONDS,
+  isDocumentProcessingActive,
   type PipelineDeps,
   processOwnedDocument,
+  StaleExtractionLockError,
 } from "../_shared/extraction_pipeline.ts";
+import {
+  enforceGeminiRateLimit,
+  type RateLimitEnforceFn,
+} from "../_shared/rate_limit.ts";
 import { errorResponse, jsonResponse } from "../_shared/response.ts";
 import {
   createServiceRoleClient,
@@ -17,6 +29,7 @@ import {
 } from "../_shared/service_client.ts";
 import {
   deleteStorageObjectIdempotent,
+  type StorageDeleteOptions,
   type StorageDeleteStatus,
 } from "../_shared/storage.ts";
 import { isValidUuid, parseJsonBody } from "../_shared/validation.ts";
@@ -24,9 +37,12 @@ import { isValidUuid, parseJsonBody } from "../_shared/validation.ts";
 export interface DocumentsHandlerDeps extends PipelineDeps {
   authenticateFn?: (req: Request) => Promise<AuthResult>;
   serviceClientFactory?: () => SupabaseClient;
+  rateLimitFn?: RateLimitEnforceFn;
   storageDeleteFn?: (
     supabase: SupabaseClient,
     storagePath: string,
+    maxAttempts?: number,
+    options?: StorageDeleteOptions,
   ) => Promise<StorageDeleteStatus>;
 }
 
@@ -61,11 +77,35 @@ function resolveDocumentSubroute(pathname: string): DocumentSubroute | null {
   return null;
 }
 
+type InvalidateAndDeleteResult =
+  | {
+    ok: true;
+    invalidatedRunIds: string[];
+    storageCleanupStatus: "deleted" | "already_missing";
+  }
+  | {
+    ok: false;
+    reason: "storage_cleanup_failed";
+    invalidatedRunIds: string[];
+  }
+  | {
+    ok: false;
+    reason: "storage_cleanup_pending";
+    invalidatedRunIds: string[];
+  }
+  | { ok: false; reason: "extraction_in_progress" }
+  | { ok: false; reason: "deletion_in_progress" }
+  | { ok: false; reason: "analysis_in_progress"; lockExpiresAt: string | null }
+  | { ok: false; reason: "analysis_lock_lost" }
+  | { ok: false; reason: "lock_lost" };
+
 /**
- * Invalidates prior verification runs for `applicationId` (preserving history)
- * and idempotently removes the target document's Storage object before deleting
- * the database row. If Storage cleanup fails, the database row is preserved and
- * existing extractions are marked failed so they are never reused.
+ * BH-03 canonical lock acquisition order (deadlock-free):
+ *   1. Application lock (`application_analysis_locks`)
+ *   2. Durable document deletion lock (`begin_document_deletion_fenced`)
+ *
+ * Prevents DELETE/replace from racing with active `/analyze` or `/revalidate`
+ * runs while preserving all BH-01 durable `deleting` state and token fencing.
  */
 async function invalidateAndDeleteDocument(
   authContext: AuthenticatedContext,
@@ -74,69 +114,311 @@ async function invalidateAndDeleteDocument(
   storageDeleteFn: (
     supabase: SupabaseClient,
     storagePath: string,
+    maxAttempts?: number,
+    options?: StorageDeleteOptions,
   ) => Promise<StorageDeleteStatus>,
-): Promise<
-  | {
-    ok: true;
-    invalidatedRunIds: string[];
-    storageCleanupStatus: "deleted" | "already_missing";
+  fetchFn?: typeof fetch,
+): Promise<InvalidateAndDeleteResult> {
+  // Step 1: Acquire the application-level analysis lock FIRST.
+  const appLockAttempt = await acquireApplicationAnalysisLock(serviceClient, {
+    applicationId: doc.application_id,
+    userId: authContext.userId,
+    leaseSeconds: EXTRACTION_LOCK_LEASE_SECONDS,
+  });
+
+  if (!appLockAttempt.acquired) {
+    return {
+      ok: false,
+      reason: "analysis_in_progress",
+      lockExpiresAt: appLockAttempt.expiresAt,
+    };
   }
-  | { ok: false; invalidatedRunIds: string[] }
-> {
-  const nowIso = new Date().toISOString();
 
-  const { data: invalidatedRows } = await serviceClient
-    .from("verification_runs")
-    .update({ is_stale: true, invalidated_at: nowIso })
-    .eq("application_id", doc.application_id)
-    .eq("user_id", authContext.userId)
-    .eq("is_stale", false)
-    .select("id");
+  const appLock = appLockAttempt.lock;
 
-  const invalidatedRunIds = ((invalidatedRows ?? []) as Array<{ id: string }>)
-    .map((r) => r.id);
+  try {
+    // Step 2: Atomically transition the document into durable `deleting` state.
+    const deletionToken = crypto.randomUUID();
+    const { data: claimData, error: claimErr } = await serviceClient.rpc(
+      "begin_document_deletion_fenced",
+      {
+        p_document_id: doc.id,
+        p_user_id: authContext.userId,
+        p_deletion_token: deletionToken,
+        p_lease_seconds: EXTRACTION_LOCK_LEASE_SECONDS,
+      },
+    );
 
-  await serviceClient
-    .from("applications")
-    .update({ status: "collecting_documents" })
-    .eq("id", doc.application_id)
-    .eq("user_id", authContext.userId);
+    if (claimErr) {
+      throw new Error("Unable to enter document deletion state.");
+    }
 
-  const storageStatus = await storageDeleteFn(
-    authContext.supabase,
-    doc.storage_path,
-  );
+    const claimRow = (Array.isArray(claimData) ? claimData[0] : claimData) as
+      | { claimed?: unknown; current_status?: unknown }
+      | null
+      | undefined;
 
-  if (storageStatus === "failed") {
-    await serviceClient
+    if (!claimRow || claimRow.claimed !== true) {
+      return claimRow?.current_status === "deleting"
+        ? { ok: false, reason: "deletion_in_progress" }
+        : { ok: false, reason: "extraction_in_progress" };
+    }
+
+    const nowIso = new Date().toISOString();
+    let invalidatedRunIds: string[] = [];
+
+    // Phase 1: Invalidate active verification runs and reset app status while
+    // holding BOTH `appLock` and `deletionToken`.
+    try {
+      const { data: invalidatedRows, error: invalidateErr } =
+        await serviceClient
+          .from("verification_runs")
+          .update({ is_stale: true, invalidated_at: nowIso })
+          .eq("application_id", doc.application_id)
+          .eq("user_id", authContext.userId)
+          .eq("is_stale", false)
+          .select("id");
+
+      if (invalidateErr) {
+        throw new Error("Unable to invalidate prior verification runs.");
+      }
+
+      invalidatedRunIds = ((invalidatedRows ?? []) as Array<{ id: string }>)
+        .map((r) => r.id);
+
+      const { error: appUpdateErr } = await serviceClient
+        .from("applications")
+        .update({ status: "collecting_documents" })
+        .eq("id", doc.application_id)
+        .eq("user_id", authContext.userId);
+
+      if (appUpdateErr) {
+        throw new Error("Unable to update application status for deletion.");
+      }
+    } catch (err) {
+      await serviceClient.rpc("release_document_deletion_lock_fenced", {
+        p_document_id: doc.id,
+        p_user_id: authContext.userId,
+        p_deletion_token: deletionToken,
+      }).then(() => {}, () => {});
+      throw err;
+    }
+
+    // Phase 2: Verify/renew BOTH locks immediately before Storage DELETE.
+    const appRenewBefore = await renewApplicationAnalysisLock(
+      serviceClient,
+      appLock,
+      EXTRACTION_LOCK_LEASE_SECONDS,
+    );
+    if (!appRenewBefore.valid) {
+      return { ok: false, reason: "analysis_lock_lost" };
+    }
+
+    const { data: renewedBeforeStorage, error: renewBeforeErr } =
+      await serviceClient.rpc("renew_document_deletion_lock", {
+        p_document_id: doc.id,
+        p_user_id: authContext.userId,
+        p_deletion_token: deletionToken,
+        p_lease_seconds: EXTRACTION_LOCK_LEASE_SECONDS,
+      });
+
+    if (renewBeforeErr) {
+      await serviceClient.rpc("release_document_deletion_lock_fenced", {
+        p_document_id: doc.id,
+        p_user_id: authContext.userId,
+        p_deletion_token: deletionToken,
+      }).then(() => {}, () => {});
+      throw new Error("Unable to renew document deletion lock.");
+    }
+
+    if (renewedBeforeStorage !== true) {
+      return { ok: false, reason: "lock_lost" };
+    }
+
+    const storageStatus = await storageDeleteFn(
+      authContext.supabase,
+      doc.storage_path,
+      3,
+      {
+        accessToken: authContext.accessToken,
+        fetchFn,
+        beforeRetry: async () => {
+          const { data: renewed, error: renewRetryErr } = await serviceClient
+            .rpc("renew_document_deletion_lock", {
+              p_document_id: doc.id,
+              p_user_id: authContext.userId,
+              p_deletion_token: deletionToken,
+              p_lease_seconds: EXTRACTION_LOCK_LEASE_SECONDS,
+            });
+          if (renewRetryErr || renewed !== true) {
+            return false;
+          }
+          const appRenewRetry = await renewApplicationAnalysisLock(
+            serviceClient,
+            appLock,
+            EXTRACTION_LOCK_LEASE_SECONDS,
+          );
+          return appRenewRetry.valid;
+        },
+      },
+    );
+
+    if (storageStatus === "lock_lost") {
+      return { ok: false, reason: "lock_lost" };
+    }
+
+    // Phase 3a: Ambiguous outcome (timeout/abort/dropped socket). Keep durable
+    // `deleting` status AND `deletionToken` held; `appLock` is released in
+    // `finally` because `/analyze` and `/revalidate` permanently refuse
+    // `deleting` documents anyway.
+    if (storageStatus === "ambiguous") {
+      return {
+        ok: false,
+        reason: "storage_cleanup_pending",
+        invalidatedRunIds,
+      };
+    }
+
+    // Phase 3b: Definitive Storage rejection. Mark extraction_results failed
+    // and release only the deletion lease token so retry DELETE works immediately.
+    if (storageStatus === "failed") {
+      const { data: renewedAfterFail, error: renewFailErr } =
+        await serviceClient.rpc("renew_document_deletion_lock", {
+          p_document_id: doc.id,
+          p_user_id: authContext.userId,
+          p_deletion_token: deletionToken,
+          p_lease_seconds: EXTRACTION_LOCK_LEASE_SECONDS,
+        });
+
+      if (renewFailErr) {
+        await serviceClient.rpc("release_document_deletion_lock_fenced", {
+          p_document_id: doc.id,
+          p_user_id: authContext.userId,
+          p_deletion_token: deletionToken,
+        }).then(() => {}, () => {});
+        throw new Error(
+          "Unable to verify deletion lock after Storage failure.",
+        );
+      }
+
+      if (renewedAfterFail !== true) {
+        return { ok: false, reason: "lock_lost" };
+      }
+
+      const { error: extractionFailErr } = await serviceClient
+        .from("extraction_results")
+        .update({ extraction_status: "failed" })
+        .eq("document_id", doc.id);
+
+      const { data: released, error: releaseErr } = await serviceClient.rpc(
+        "release_document_deletion_lock_fenced",
+        {
+          p_document_id: doc.id,
+          p_user_id: authContext.userId,
+          p_deletion_token: deletionToken,
+        },
+      );
+
+      if (releaseErr) {
+        throw new Error(
+          "Unable to release deletion lock after Storage failure.",
+        );
+      }
+
+      if (released !== true) {
+        return { ok: false, reason: "lock_lost" };
+      }
+
+      if (extractionFailErr) {
+        throw new Error(
+          "Unable to mark extraction results failed after Storage cleanup.",
+        );
+      }
+
+      return {
+        ok: false,
+        reason: "storage_cleanup_failed",
+        invalidatedRunIds,
+      };
+    }
+
+    // Phase 4: Re-verify `appLock` before fenced DB delete.
+    const appRenewBeforeDelete = await renewApplicationAnalysisLock(
+      serviceClient,
+      appLock,
+      EXTRACTION_LOCK_LEASE_SECONDS,
+    );
+    if (!appRenewBeforeDelete.valid) {
+      return { ok: false, reason: "analysis_lock_lost" };
+    }
+
+    const { data: deletedRows, error: deleteErr } = await serviceClient
       .from("documents")
-      .update({ processing_status: "failed" })
+      .delete()
       .eq("id", doc.id)
-      .eq("user_id", authContext.userId);
+      .eq("user_id", authContext.userId)
+      .eq("processing_status", "deleting")
+      .eq("processing_token", deletionToken)
+      .select("id");
 
-    await serviceClient
-      .from("extraction_results")
-      .update({ extraction_status: "failed" })
-      .eq("document_id", doc.id);
+    if (deleteErr) {
+      const { data: stillOwned, error: stillOwnedErr } = await serviceClient
+        .rpc("renew_document_deletion_lock", {
+          p_document_id: doc.id,
+          p_user_id: authContext.userId,
+          p_deletion_token: deletionToken,
+          p_lease_seconds: EXTRACTION_LOCK_LEASE_SECONDS,
+        });
+      if (stillOwnedErr) {
+        throw new Error(
+          "Unable to delete document record and failed to verify deletion lock.",
+        );
+      }
+      if (stillOwned !== true) {
+        return { ok: false, reason: "lock_lost" };
+      }
 
-    return { ok: false, invalidatedRunIds };
+      const { error: extractionFailErr } = await serviceClient
+        .from("extraction_results")
+        .update({ extraction_status: "failed" })
+        .eq("document_id", doc.id);
+
+      const { error: releaseRpcErr } = await serviceClient.rpc(
+        "release_document_deletion_lock_fenced",
+        {
+          p_document_id: doc.id,
+          p_user_id: authContext.userId,
+          p_deletion_token: deletionToken,
+        },
+      );
+
+      if (releaseRpcErr) {
+        throw new Error(
+          "Unable to delete document record and failed to release deletion lock.",
+        );
+      }
+      if (extractionFailErr) {
+        throw new Error(
+          "Unable to delete document record and failed to mark extraction results failed.",
+        );
+      }
+      throw new Error(
+        "Unable to delete document record after Storage cleanup.",
+      );
+    }
+
+    if (!Array.isArray(deletedRows) || deletedRows.length === 0) {
+      return { ok: false, reason: "lock_lost" };
+    }
+
+    return {
+      ok: true,
+      invalidatedRunIds,
+      storageCleanupStatus: storageStatus,
+    };
+  } finally {
+    await releaseApplicationAnalysisLock(serviceClient, appLock);
   }
-
-  const { error: deleteErr } = await authContext.supabase
-    .from("documents")
-    .delete()
-    .eq("id", doc.id)
-    .eq("user_id", authContext.userId);
-
-  if (deleteErr) {
-    throw new Error("Unable to delete document record after Storage cleanup.");
-  }
-
-  return {
-    ok: true,
-    invalidatedRunIds,
-    storageCleanupStatus: storageStatus,
-  };
 }
 
 /**
@@ -221,19 +503,86 @@ export async function handleDocumentsRequest(
       );
     }
 
+    if (isDocumentProcessingActive(doc)) {
+      return errorResponse(
+        req,
+        "EXTRACTION_IN_PROGRESS",
+        "Document is currently being processed. Wait for extraction to finish before deleting it.",
+        409,
+        { retryable: true },
+      );
+    }
+
     try {
       const cleanup = await invalidateAndDeleteDocument(
         authResult.context,
         doc,
         serviceClient,
         storageDeleteFn,
+        deps.fetchFn,
       );
 
       if (!cleanup.ok) {
+        if (cleanup.reason === "analysis_in_progress") {
+          return errorResponse(
+            req,
+            "ANALYSIS_IN_PROGRESS",
+            "An application analysis or revalidation is currently running. Retry deletion after it finishes.",
+            409,
+            cleanup.lockExpiresAt
+              ? { retryable: true, lockExpiresAt: cleanup.lockExpiresAt }
+              : { retryable: true },
+          );
+        }
+        if (cleanup.reason === "analysis_lock_lost") {
+          return errorResponse(
+            req,
+            "ANALYSIS_LOCK_LOST",
+            "The application lock expired during deletion. Retry deletion shortly.",
+            409,
+            { retryable: true },
+          );
+        }
+        if (cleanup.reason === "extraction_in_progress") {
+          return errorResponse(
+            req,
+            "EXTRACTION_IN_PROGRESS",
+            "Document is currently being processed. Wait for extraction to finish before deleting it.",
+            409,
+            { retryable: true },
+          );
+        }
+        if (cleanup.reason === "deletion_in_progress") {
+          return errorResponse(
+            req,
+            "DELETION_IN_PROGRESS",
+            "Document deletion is already in progress. Retry shortly to confirm cleanup.",
+            409,
+            { retryable: true },
+          );
+        }
+        if (cleanup.reason === "lock_lost") {
+          return errorResponse(
+            req,
+            "DELETION_LOCK_LOST",
+            "Document deletion lease expired and was reclaimed by another deletion attempt. Please retry.",
+            409,
+            { retryable: true },
+          );
+        }
+        if (cleanup.reason === "storage_cleanup_pending") {
+          return errorResponse(
+            req,
+            "STORAGE_CLEANUP_PENDING",
+            "Storage deletion timed out with an ambiguous outcome. The document remains locked in deleting state; retry deletion shortly.",
+            503,
+            { retryable: true, invalidatedRunIds: cleanup.invalidatedRunIds },
+          );
+        }
         return errorResponse(
           req,
           "STORAGE_CLEANUP_FAILED",
-          "Storage file deletion failed; database record preserved so deletion can be retried safely.",
+          "Storage file deletion failed; document remains in deleting state so deletion can be retried safely.",
           503,
           { invalidatedRunIds: cleanup.invalidatedRunIds },
         );
@@ -319,19 +668,102 @@ export async function handleDocumentsRequest(
       );
     }
 
+    if (newDoc.processing_status === "deleting") {
+      return errorResponse(
+        req,
+        "DOCUMENT_DELETING",
+        "The replacement document is pending deletion and cannot be used.",
+        409,
+        { retryable: true },
+      );
+    }
+
+    if (
+      isDocumentProcessingActive(oldDoc) || isDocumentProcessingActive(newDoc)
+    ) {
+      return errorResponse(
+        req,
+        "EXTRACTION_IN_PROGRESS",
+        "A document involved in this replacement is currently being processed. Retry once processing finishes.",
+        409,
+        { retryable: true },
+      );
+    }
+
     try {
       const cleanup = await invalidateAndDeleteDocument(
         authResult.context,
         oldDoc,
         serviceClient,
         storageDeleteFn,
+        deps.fetchFn,
       );
 
       if (!cleanup.ok) {
+        if (cleanup.reason === "analysis_in_progress") {
+          return errorResponse(
+            req,
+            "ANALYSIS_IN_PROGRESS",
+            "An application analysis or revalidation is currently running. Retry replacement after it finishes.",
+            409,
+            cleanup.lockExpiresAt
+              ? { retryable: true, lockExpiresAt: cleanup.lockExpiresAt }
+              : { retryable: true },
+          );
+        }
+        if (cleanup.reason === "analysis_lock_lost") {
+          return errorResponse(
+            req,
+            "ANALYSIS_LOCK_LOST",
+            "The application lock expired during replacement. Retry replacement shortly.",
+            409,
+            { retryable: true },
+          );
+        }
+        if (cleanup.reason === "extraction_in_progress") {
+          return errorResponse(
+            req,
+            "EXTRACTION_IN_PROGRESS",
+            "A document involved in this replacement is currently being processed. Retry once processing finishes.",
+            409,
+            { retryable: true },
+          );
+        }
+        if (cleanup.reason === "deletion_in_progress") {
+          return errorResponse(
+            req,
+            "DELETION_IN_PROGRESS",
+            "Old document deletion is already in progress. Retry shortly to finish replacement.",
+            409,
+            { retryable: true },
+          );
+        }
+        if (cleanup.reason === "lock_lost") {
+          return errorResponse(
+            req,
+            "DELETION_LOCK_LOST",
+            "Document replacement lease expired and was reclaimed by another deletion attempt. Please retry.",
+            409,
+            { retryable: true },
+          );
+        }
+        if (cleanup.reason === "storage_cleanup_pending") {
+          return errorResponse(
+            req,
+            "STORAGE_CLEANUP_PENDING",
+            "Old Storage deletion timed out with an ambiguous outcome. The old document remains locked in deleting state; retry deletion shortly.",
+            503,
+            {
+              retryable: true,
+              newDocumentId: newDoc.id,
+              invalidatedRunIds: cleanup.invalidatedRunIds,
+            },
+          );
+        }
         return errorResponse(
           req,
           "STORAGE_CLEANUP_FAILED",
-          "Old Storage file deletion failed; old document record preserved for safe retry while verification runs were invalidated.",
+          "Old Storage file deletion failed; old document remains in deleting state for safe retry while verification runs were invalidated.",
           503,
           {
             newDocumentId: newDoc.id,
@@ -368,6 +800,51 @@ export async function handleDocumentsRequest(
     );
   }
 
+  // Verify ownership and non-deleting status before consuming Gemini quota.
+  let targetDoc: OwnedDocumentDetails;
+  try {
+    targetDoc = await getOwnedDocumentForProcessing(
+      authResult.context,
+      documentId,
+    );
+  } catch {
+    return errorResponse(
+      req,
+      "NOT_FOUND",
+      "Document not found or access denied.",
+      404,
+    );
+  }
+
+  if (targetDoc.processing_status === "deleting") {
+    return errorResponse(
+      req,
+      "DOCUMENT_DELETING",
+      "Document is pending deletion and cannot be classified or extracted.",
+      409,
+      { retryable: true },
+    );
+  }
+
+  if (isDocumentProcessingActive(targetDoc)) {
+    return errorResponse(
+      req,
+      "EXTRACTION_IN_PROGRESS",
+      "Document extraction is already in progress.",
+      409,
+    );
+  }
+
+  const rateLimited = await (deps.rateLimitFn ?? enforceGeminiRateLimit)(
+    req,
+    serviceClient,
+    authResult.context.userId,
+    "gemini_extract",
+  );
+  if (rateLimited) {
+    return rateLimited;
+  }
+
   try {
     const processed = await processOwnedDocument(
       authResult.context,
@@ -397,6 +874,27 @@ export async function handleDocumentsRequest(
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "";
+    if (
+      err instanceof StaleExtractionLockError ||
+      message === "STALE_EXTRACTION_LOCK"
+    ) {
+      return errorResponse(
+        req,
+        "EXTRACTION_LOCK_LOST",
+        "Document processing lease expired and was reclaimed by a newer request. Please retry.",
+        409,
+        { retryable: true },
+      );
+    }
+    if (message === "DOCUMENT_DELETING") {
+      return errorResponse(
+        req,
+        "DOCUMENT_DELETING",
+        "Document is pending deletion and cannot be classified or extracted.",
+        409,
+        { retryable: true },
+      );
+    }
     if (message === "EXTRACTION_IN_PROGRESS") {
       return errorResponse(
         req,
@@ -419,6 +917,14 @@ export async function handleDocumentsRequest(
         "FILE_TOO_LARGE",
         "Document exceeds the 15 MiB Edge processing limit. Compress or split the file and retry.",
         422,
+      );
+    }
+    if (message === "DOCUMENT_SIGNATURE_MISMATCH") {
+      return errorResponse(
+        req,
+        "UNSUPPORTED_MEDIA_TYPE",
+        "Uploaded document content does not match a supported file signature.",
+        415,
       );
     }
     if (message === "UNSUPPORTED_DOCUMENT_MIME_TYPE") {

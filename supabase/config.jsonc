@@ -550,6 +550,13 @@
       "verify_jwt": false,
       "import_map": "./functions/findings/deno.json",
       "entrypoint": "./functions/findings/index.ts"
+    },
+    "assistant": {
+      "enabled": true,
+      // Validated in-function via requireAuthenticatedUser() for asymmetric JWT key compatibility.
+      "verify_jwt": false,
+      "import_map": "./functions/assistant/deno.json",
+      "entrypoint": "./functions/assistant/index.ts"
     }
   }
 }
