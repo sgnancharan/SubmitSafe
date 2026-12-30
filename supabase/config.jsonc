@@ -550,6 +550,12 @@
       "verify_jwt": false,
       "import_map": "./functions/findings/deno.json",
       "entrypoint": "./functions/findings/index.ts"
+    }    ,
+    "preview-register": {
+      "enabled": true,
+      "verify_jwt": false,
+      "import_map": "./functions/preview-register/deno.json",
+      "entrypoint": "./functions/preview-register/index.ts"
     }
   }
 }
