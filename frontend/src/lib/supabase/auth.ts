@@ -7,7 +7,6 @@ import {
   PREVIEW_REGISTRATION_CODE_LENGTH,
 } from "./auth-helpers";
 import { createClient } from "./client";
-import { getSupabasePublicEnv, type SupabasePublicEnv } from "./env";
 
 export {
   buildAuthCallbackUrl,
@@ -45,8 +44,7 @@ export async function registerWithPreviewCode(
   options: {
     client?: SupabaseClient;
     fetchImpl?: typeof fetch;
-    publicEnv?: SupabasePublicEnv;
-  } = {},
+    } = {},
 ): Promise<AuthActionResult> {
   const normalizedCode = normalizePreviewRegistrationCode(
     params.registrationCode,
@@ -60,9 +58,8 @@ export async function registerWithPreviewCode(
     };
   }
 
-  const publicEnv = options.publicEnv ?? getSupabasePublicEnv();
   const fetchImpl = options.fetchImpl ?? fetch;
-  const endpoint = `${publicEnv.url.replace(/\/+$/, "")}/functions/v1/preview-register`;
+  const endpoint = "/api/auth/preview-register";
   const normalizedEmail = params.email.trim().toLowerCase();
 
   let response: Response;
@@ -71,7 +68,6 @@ export async function registerWithPreviewCode(
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        apikey: publicEnv.anonKey,
       },
       body: JSON.stringify({
         fullName: params.fullName.trim(),
