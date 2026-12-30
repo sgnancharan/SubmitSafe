@@ -10,6 +10,25 @@ const MAX_PASSWORD_LENGTH = 128;
 const MAX_BODY_BYTES = 8_192;
 const NO_STORE_HEADERS = { "Cache-Control": "no-store" } as const;
 
+function publicErrorResponse(
+  req: Request,
+  code: string,
+  message: string,
+  status = 400,
+  details?: unknown,
+): Response {
+  return errorResponse(req, code, message, status, details, { publicEndpoint: true });
+}
+
+function publicJsonResponse<T>(
+  req: Request,
+  data: T,
+  status = 200,
+  extraHeaders?: HeadersInit,
+): Response {
+  return jsonResponse(req, data, status, extraHeaders, { publicEndpoint: true });
+}
+
 export interface CreatePreviewUserInput {
   email: string;
   password: string;
@@ -280,13 +299,13 @@ export async function handlePreviewRegisterRequest(
   req: Request,
   depsOverrides: Partial<PreviewRegisterDeps> = {},
 ): Promise<Response> {
-  const preflight = handleCorsPreflight(req);
+  const preflight = handleCorsPreflight(req, { publicEndpoint: true });
   if (preflight) {
     return preflight;
   }
 
   if (req.method !== "POST") {
-    return errorResponse(
+    return publicErrorResponse(
       req,
       "METHOD_NOT_ALLOWED",
       `Method ${req.method} is not allowed. Use POST.`,
@@ -307,7 +326,7 @@ export async function handlePreviewRegisterRequest(
     !configuredCode ||
     !REGISTRATION_CODE_PATTERN.test(configuredCode.trim())
   ) {
-    return errorResponse(
+    return publicErrorResponse(
       req,
       "PREVIEW_REGISTRATION_DISABLED",
       "Temporary preview registration is currently disabled.",
@@ -317,12 +336,12 @@ export async function handlePreviewRegisterRequest(
 
   const parsed = await readBoundedJson(req);
   if (!parsed.ok) {
-    return errorResponse(req, parsed.code, parsed.message, parsed.status);
+    return publicErrorResponse(req, parsed.code, parsed.message, parsed.status);
   }
 
   const validation = validateRequestPayload(parsed.value);
   if (!validation.ok) {
-    return errorResponse(
+    return publicErrorResponse(
       req,
       "VALIDATION_ERROR",
       "Please check the highlighted registration fields.",
@@ -334,7 +353,7 @@ export async function handlePreviewRegisterRequest(
   const { fullName, email, password, registrationCode } = validation.data;
 
   if (!timingSafeEqualStrings(registrationCode, configuredCode.trim())) {
-    return errorResponse(
+    return publicErrorResponse(
       req,
       "INVALID_REGISTRATION_CODE",
       "Invalid registration code. Enter the 6-digit temporary preview code.",
@@ -346,7 +365,7 @@ export async function handlePreviewRegisterRequest(
   try {
     result = await deps.createUser({ fullName, email, password });
   } catch {
-    return errorResponse(
+    return publicErrorResponse(
       req,
       "REGISTRATION_FAILED",
       "Unable to create your account right now. Please try again.",
@@ -356,7 +375,7 @@ export async function handlePreviewRegisterRequest(
 
   if (result.error) {
     if (isDuplicateAccountError(result.error)) {
-      return errorResponse(
+      return publicErrorResponse(
         req,
         "ACCOUNT_EXISTS",
         "An account with this email address already exists. Please sign in instead.",
@@ -365,7 +384,7 @@ export async function handlePreviewRegisterRequest(
     }
 
     if (isAuthValidationError(result.error)) {
-      return errorResponse(
+      return publicErrorResponse(
         req,
         "REGISTRATION_VALIDATION_FAILED",
         "Please enter a valid email address and a stronger password.",
@@ -373,7 +392,7 @@ export async function handlePreviewRegisterRequest(
       );
     }
 
-    return errorResponse(
+    return publicErrorResponse(
       req,
       "REGISTRATION_FAILED",
       "Unable to create your account right now. Please try again.",
@@ -382,7 +401,7 @@ export async function handlePreviewRegisterRequest(
   }
 
   if (!result.user) {
-    return errorResponse(
+    return publicErrorResponse(
       req,
       "REGISTRATION_FAILED",
       "Unable to create your account right now. Please try again.",
@@ -390,7 +409,7 @@ export async function handlePreviewRegisterRequest(
     );
   }
 
-  return jsonResponse(
+  return publicJsonResponse(
     req,
     {
       ok: true,
