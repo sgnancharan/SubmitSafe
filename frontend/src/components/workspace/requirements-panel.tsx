@@ -170,15 +170,15 @@ export function RequirementsPanel({
       {!hasAuthoritativeRules ? (
         <div
           role="status"
-          className="flex items-start gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-sm text-amber-200"
+          className="flex items-start gap-3 rounded-xl border border-warning-border bg-warning-bg px-4 py-3 text-sm text-ink"
         >
           <AlertTriangle
-            className="mt-0.5 size-4 shrink-0"
+            className="mt-0.5 size-4 shrink-0 text-warning"
             aria-hidden="true"
           />
           <div className="space-y-0.5">
-            <p className="font-medium">No confirmed requirements yet</p>
-            <p className="text-xs text-amber-200/85">
+            <p className="font-semibold text-warning">No confirmed requirements yet</p>
+            <p className="text-xs text-ink-muted">
               Proposed requirements are treated as untrusted drafts and are
               ignored by verification until you explicitly confirm them.
             </p>
@@ -264,7 +264,7 @@ export function RequirementsPanel({
                       <option
                         key={d.id}
                         value={d.id}
-                        className="bg-slate-900 text-slate-100"
+                        className="bg-card text-ink"
                       >
                         {d.original_filename}
                       </option>

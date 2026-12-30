@@ -129,6 +129,15 @@ const NAV_LINKS = [
 
 export function SignatureLanding() {
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!mobileMenuOpen) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") setMobileMenuOpen(false);
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mobileMenuOpen]);
   const [selectedIssueId, setSelectedIssueId] =
     React.useState<DemoIssue["id"]>("name");
   const [fixedIds, setFixedIds] = React.useState<string[]>([]);
@@ -220,6 +229,7 @@ export function SignatureLanding() {
             type="button"
             onClick={() => setMobileMenuOpen(true)}
             aria-label="Open navigation menu"
+            aria-expanded={mobileMenuOpen}
             className="grid size-9 place-items-center rounded-lg border border-rule-strong bg-card text-ink md:hidden"
           >
             <Menu className="size-4" aria-hidden="true" />

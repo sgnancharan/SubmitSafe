@@ -105,12 +105,23 @@ export function ApplicationWorkspace({
     },
   ];
 
-  const assistantElement = (
+  const assistantRailElement = (
     <AiAssistantPanel
       applicationTitle={data.application.title}
       missingCount={checklistSummary.missingConfirmed}
       needsActionCount={checklistSummary.needsActionConfirmed}
-      variant={mobileAssistantOpen ? "sheet" : "rail"}
+      variant="rail"
+      onCollapse={() => setAssistantOpen(false)}
+      onCloseSheet={() => setMobileAssistantOpen(false)}
+    />
+  );
+
+  const assistantSheetElement = (
+    <AiAssistantPanel
+      applicationTitle={data.application.title}
+      missingCount={checklistSummary.missingConfirmed}
+      needsActionCount={checklistSummary.needsActionConfirmed}
+      variant="sheet"
       onCollapse={() => setAssistantOpen(false)}
       onCloseSheet={() => setMobileAssistantOpen(false)}
     />
@@ -122,7 +133,8 @@ export function ApplicationWorkspace({
       onSelectNav={handleSidebarNav}
       userLabel={userLabel}
       userEmail={userEmail}
-      assistantPanel={assistantElement}
+      assistantPanel={assistantRailElement}
+      assistantSheetPanel={assistantSheetElement}
       assistantOpen={assistantOpen}
       onToggleAssistant={setAssistantOpen}
       mobileAssistantOpen={mobileAssistantOpen}

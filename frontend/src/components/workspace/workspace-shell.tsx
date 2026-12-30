@@ -25,6 +25,7 @@ interface WorkspaceShellProps {
   userLabel?: string;
   userEmail?: string | null;
   assistantPanel?: React.ReactNode;
+  assistantSheetPanel?: React.ReactNode;
   assistantOpen: boolean;
   onToggleAssistant: (open: boolean) => void;
   mobileAssistantOpen: boolean;
@@ -50,6 +51,7 @@ export function WorkspaceShell({
   userLabel = "Applicant",
   userEmail,
   assistantPanel,
+  assistantSheetPanel,
   assistantOpen,
   onToggleAssistant,
   mobileAssistantOpen,
@@ -58,6 +60,18 @@ export function WorkspaceShell({
 }: WorkspaceShellProps) {
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false);
   const [mobileNavOpen, setMobileNavOpen] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!mobileNavOpen && !mobileAssistantOpen) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        if (mobileAssistantOpen) onToggleMobileAssistant(false);
+        else if (mobileNavOpen) setMobileNavOpen(false);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mobileNavOpen, mobileAssistantOpen, onToggleMobileAssistant]);
 
   const initials = userLabel
     .split(/\s+/)
@@ -225,10 +239,11 @@ export function WorkspaceShell({
             </span>
           </div>
 
-          {assistantPanel ? (
+          {assistantPanel || assistantSheetPanel ? (
             <button
               type="button"
               onClick={() => onToggleMobileAssistant(true)}
+              aria-expanded={mobileAssistantOpen}
               className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-electric-tint px-2.5 text-xs font-semibold text-electric"
             >
               <Sparkles className="size-3.5" aria-hidden="true" />
@@ -317,7 +332,7 @@ export function WorkspaceShell({
       ) : null}
 
       {/* Mobile / Tablet Bottom Sheet Assistant */}
-      {assistantPanel && mobileAssistantOpen ? (
+      {(assistantSheetPanel ?? assistantPanel) && mobileAssistantOpen ? (
         <div
           className="fixed inset-0 z-50 flex items-end bg-ink/50 backdrop-blur-[2px] xl:hidden"
           onMouseDown={(e) => {
@@ -332,7 +347,7 @@ export function WorkspaceShell({
             aria-label="AI Assistant bottom sheet"
             className="h-[80vh] w-full max-w-2xl mx-auto"
           >
-            {assistantPanel}
+            {assistantSheetPanel ?? assistantPanel}
           </div>
         </div>
       ) : null}
