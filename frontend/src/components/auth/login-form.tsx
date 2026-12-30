@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import * as React from "react";
 import { FieldError, FormStatusBanner } from "@/components/auth/form-feedback";
 import { PasswordInput } from "@/components/auth/password-input";
@@ -9,10 +9,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { signInWithPassword } from "@/lib/supabase/auth";
-import {
-  sanitizeNextPath,
-  validateLoginInput,
-} from "@/lib/supabase/auth-helpers";
+import { validateLoginInput } from "@/lib/supabase/auth-helpers";
+import { resolvePostSignInUrl } from "@/lib/supabase/session-isolation";
 
 const AUTH_ERROR_MESSAGES: Record<string, string> = {
   access_denied: "Authentication was cancelled or denied.",
@@ -23,9 +21,8 @@ const AUTH_ERROR_MESSAGES: Record<string, string> = {
 };
 
 export function LoginForm() {
-  const router = useRouter();
   const searchParams = useSearchParams();
-  const safeNext = sanitizeNextPath(searchParams.get("next"), "/dashboard");
+  const safeNext = resolvePostSignInUrl(searchParams.get("next"));
   const authErrorCode = searchParams.get("auth_error");
   const initialError = authErrorCode
     ? AUTH_ERROR_MESSAGES[authErrorCode] ??
@@ -79,8 +76,9 @@ export function LoginForm() {
         return;
       }
 
-      router.replace(safeNext);
-      router.refresh();
+      // Full-page navigation guarantees a clean client tree and cache boundary
+      // for the newly authenticated account.
+      window.location.assign(safeNext);
     } catch {
       setFormError("A network error occurred while signing in. Please try again.");
     } finally {

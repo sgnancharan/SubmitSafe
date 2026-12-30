@@ -17,6 +17,14 @@ import { cn } from "cn";
 import { ApplicationIntakeChat } from "@/components/research/application-intake-chat";
 import { DocumentAcquisitionCard } from "@/components/research/document-acquisition-card";
 import { RequirementUploadDrawer } from "@/components/research/requirement-upload-drawer";
+import { createClient } from "@/lib/supabase/client";
+import {
+  advanceSessionFence,
+  createSessionFenceState,
+  isAbortError,
+  isRequestForActiveSession,
+  shouldResetOnAuthStateChange,
+} from "@/lib/supabase/session-isolation";
 import {
   fetchIntakeConversations,
   fetchResearchHistory,
@@ -61,6 +69,7 @@ function safeSourceHref(raw: string | null | undefined): string | null {
 }
 
 interface ResearchWorkspacePanelProps {
+  userId?: string;
   applications?: Array<{ id: string; title: string }>;
   onCreateApplicationClick?: (
     context?: CreateApplicationFromResearchContext,
@@ -68,6 +77,7 @@ interface ResearchWorkspacePanelProps {
 }
 
 export function ResearchWorkspacePanel({
+  userId,
   applications = [],
   onCreateApplicationClick,
 }: ResearchWorkspacePanelProps) {
@@ -95,17 +105,89 @@ export function ResearchWorkspacePanel({
     string | null
   >(null);
   const [error, setError] = React.useState<string | null>(null);
+  const [sessionEpoch, setSessionEpoch] = React.useState(1);
   const researchInFlightRef = React.useRef(false);
+  const sessionFenceRef = React.useRef(
+    createSessionFenceState(userId ?? null, 1),
+  );
+  const activeControllersRef = React.useRef<Set<AbortController>>(new Set());
+
+  const abortInFlight = React.useCallback(() => {
+    for (const controller of activeControllersRef.current) {
+      controller.abort();
+    }
+    activeControllersRef.current.clear();
+  }, []);
+
+  const createRequestController = React.useCallback(() => {
+    const controller = new AbortController();
+    activeControllersRef.current.add(controller);
+    return controller;
+  }, []);
+
+  const releaseRequestController = React.useCallback(
+    (controller: AbortController) => {
+      activeControllersRef.current.delete(controller);
+    },
+    [],
+  );
+
+  const resetAllAccountState = React.useCallback(
+    (nextUserId: string | null) => {
+      abortInFlight();
+      sessionFenceRef.current = advanceSessionFence(
+        sessionFenceRef.current,
+        nextUserId,
+      );
+      setSessionEpoch(sessionFenceRef.current.epoch);
+      researchInFlightRef.current = false;
+      setConversation(null);
+      setBundle(null);
+      setHistory([]);
+      setResearchStartedConvId(null);
+      setResearchSuccess(null);
+      setError(null);
+      setUploadTargetReqId(null);
+      setShowAllSources(false);
+      setStartingResearch(false);
+      setRunningSteps(false);
+      setUpdatingReqId(null);
+      setBackendUnavailable(null);
+    },
+    [abortInFlight],
+  );
 
   React.useEffect(() => {
     let cancelled = false;
+    const activeUserId = userId ?? null;
+    if (sessionFenceRef.current.activeUserId !== activeUserId) {
+      sessionFenceRef.current = advanceSessionFence(
+        sessionFenceRef.current,
+        activeUserId,
+      );
+    }
+    const requestEpoch = sessionFenceRef.current.epoch;
+    const controller = createRequestController();
+    const requestOptions = {
+      signal: controller.signal,
+      expectedUserId: activeUserId ?? undefined,
+    };
+
+    const isCurrent = () =>
+      !cancelled &&
+      isRequestForActiveSession(
+        sessionFenceRef.current,
+        activeUserId,
+        requestEpoch,
+      );
+
     async function bootstrap() {
       try {
         const [convs, research] = await Promise.all([
-          fetchIntakeConversations(),
-          fetchResearchHistory(),
+          fetchIntakeConversations(requestOptions),
+          fetchResearchHistory(requestOptions),
         ]);
-        if (cancelled) return;
+        if (!isCurrent()) return;
         setMissingProviders(research.missingProviders);
         setHistory(research.jobs);
         if (convs[0]) setConversation(convs[0]);
@@ -115,11 +197,12 @@ export function ResearchWorkspacePanel({
             research.jobs[0]
           : research.jobs[0];
         if (matchedJob) {
-          const latest = await fetchResearchJob(matchedJob.id);
-          if (!cancelled) setBundle(latest);
+          const latest = await fetchResearchJob(matchedJob.id, requestOptions);
+          if (!isCurrent()) return;
+          setBundle(latest);
         }
       } catch (err) {
-        if (cancelled) return;
+        if (!isCurrent() || isAbortError(err)) return;
         setBackendUnavailable(
           err instanceof Error
             ? err.message
@@ -130,36 +213,100 @@ export function ResearchWorkspacePanel({
     void bootstrap();
     return () => {
       cancelled = true;
+      controller.abort();
+      releaseRequestController(controller);
     };
-  }, []);
+  }, [createRequestController, releaseRequestController, userId]);
 
-  async function continueJob(jobId: string) {
-    setRunningSteps(true);
-    try {
-      for (let i = 0; i < MAX_AUTO_STEPS; i += 1) {
-        const { status, bundle: nextBundle } = await runResearchStep(jobId);
-        setBundle(nextBundle);
-        if (status !== 202 || nextBundle.completed) {
-          break;
-        }
+  React.useEffect(() => {
+    const supabase = createClient();
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      const nextUserId = session?.user?.id ?? null;
+      if (
+        shouldResetOnAuthStateChange({
+          event,
+          activeUserId: sessionFenceRef.current.activeUserId,
+          nextUserId,
+        })
+      ) {
+        resetAllAccountState(nextUserId);
       }
-      const updated = await fetchResearchHistory();
-      setHistory(updated.jobs);
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Research step failed. You can retry safely.",
-      );
-    } finally {
-      setRunningSteps(false);
-    }
-  }
+    });
+
+    return () => {
+      subscription.unsubscribe();
+    };
+  }, [resetAllAccountState]);
+
+  const continueJob = React.useCallback(
+    async (jobId: string) => {
+      const requestUserId = sessionFenceRef.current.activeUserId;
+      const requestEpoch = sessionFenceRef.current.epoch;
+      const controller = createRequestController();
+      const requestOptions = {
+        signal: controller.signal,
+        expectedUserId: requestUserId ?? undefined,
+      };
+      const isCurrent = () =>
+        isRequestForActiveSession(
+          sessionFenceRef.current,
+          requestUserId,
+          requestEpoch,
+        );
+
+      setRunningSteps(true);
+      try {
+        for (let i = 0; i < MAX_AUTO_STEPS; i += 1) {
+          const { status, bundle: nextBundle } = await runResearchStep(
+            jobId,
+            requestOptions,
+          );
+          if (!isCurrent()) return;
+          setBundle(nextBundle);
+          if (status !== 202 || nextBundle.completed) {
+            break;
+          }
+        }
+        const updated = await fetchResearchHistory(requestOptions);
+        if (!isCurrent()) return;
+        setHistory(updated.jobs);
+      } catch (err) {
+        if (!isCurrent() || isAbortError(err)) return;
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Research step failed. You can retry safely.",
+        );
+      } finally {
+        if (isCurrent()) {
+          setRunningSteps(false);
+        }
+        releaseRequestController(controller);
+      }
+    },
+    [createRequestController, releaseRequestController],
+  );
 
   async function handleStartResearch(conv: IntakeConversationDto) {
     if (researchInFlightRef.current || startingResearch || runningSteps) {
       return;
     }
+    const requestUserId = sessionFenceRef.current.activeUserId;
+    const requestEpoch = sessionFenceRef.current.epoch;
+    const controller = createRequestController();
+    const requestOptions = {
+      signal: controller.signal,
+      expectedUserId: requestUserId ?? undefined,
+    };
+    const isCurrent = () =>
+      isRequestForActiveSession(
+        sessionFenceRef.current,
+        requestUserId,
+        requestEpoch,
+      );
+
     researchInFlightRef.current = true;
     setResearchStartedConvId(conv.id);
     setError(null);
@@ -168,13 +315,18 @@ export function ResearchWorkspacePanel({
     try {
       const outcome = await runResearchWorkflow({
         conversationId: conv.id,
-        startResearchFn: startResearchJob,
-        stepResearchFn: runResearchStep,
+        startResearchFn: (params) => startResearchJob(params, requestOptions),
+        stepResearchFn: (stepJobId) =>
+          runResearchStep(stepJobId, requestOptions),
         maxSteps: MAX_AUTO_STEPS,
         onBundle: (nextBundle) => {
-          setBundle(nextBundle);
+          if (isCurrent()) {
+            setBundle(nextBundle);
+          }
         },
       });
+
+      if (!isCurrent()) return;
 
       if (!outcome.ok) {
         setResearchStartedConvId(null);
@@ -182,7 +334,10 @@ export function ResearchWorkspacePanel({
         return;
       }
 
-      const updated = await fetchResearchHistory().catch(() => null);
+      const updated = await fetchResearchHistory(requestOptions).catch(
+        () => null,
+      );
+      if (!isCurrent()) return;
       if (updated) {
         setHistory(updated.jobs);
       }
@@ -192,9 +347,20 @@ export function ResearchWorkspacePanel({
           ? `Research complete — found ${outcome.requirementsFound} requirement${outcome.requirementsFound === 1 ? "" : "s"} below.`
           : "Research complete — review the sources and status below.",
       );
+    } catch (err) {
+      if (!isCurrent() || isAbortError(err)) return;
+      setResearchStartedConvId(null);
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Research could not complete. Please try again.",
+      );
     } finally {
-      researchInFlightRef.current = false;
-      setStartingResearch(false);
+      if (isCurrent()) {
+        researchInFlightRef.current = false;
+        setStartingResearch(false);
+      }
+      releaseRequestController(controller);
     }
   }
 
@@ -202,13 +368,30 @@ export function ResearchWorkspacePanel({
     requirementId: string,
     status: UserTrackingStatus,
   ) {
+    const requestUserId = sessionFenceRef.current.activeUserId;
+    const requestEpoch = sessionFenceRef.current.epoch;
+    const controller = createRequestController();
+    const isCurrent = () =>
+      isRequestForActiveSession(
+        sessionFenceRef.current,
+        requestUserId,
+        requestEpoch,
+      );
+
     setUpdatingReqId(requirementId);
     setError(null);
     try {
-      const updated = await updateResearchRequirementTracking({
-        requirementId,
-        userTrackingStatus: status,
-      });
+      const updated = await updateResearchRequirementTracking(
+        {
+          requirementId,
+          userTrackingStatus: status,
+        },
+        {
+          signal: controller.signal,
+          expectedUserId: requestUserId ?? undefined,
+        },
+      );
+      if (!isCurrent()) return;
       setBundle((prev) =>
         prev
           ? {
@@ -220,11 +403,48 @@ export function ResearchWorkspacePanel({
           : prev,
       );
     } catch (err) {
+      if (!isCurrent() || isAbortError(err)) return;
       setError(
         err instanceof Error ? err.message : "Could not update item status.",
       );
     } finally {
-      setUpdatingReqId(null);
+      if (isCurrent()) {
+        setUpdatingReqId(null);
+      }
+      releaseRequestController(controller);
+    }
+  }
+
+  async function handleSelectHistoryJob(jobId: string) {
+    const requestUserId = sessionFenceRef.current.activeUserId;
+    const requestEpoch = sessionFenceRef.current.epoch;
+    const controller = createRequestController();
+    const isCurrent = () =>
+      isRequestForActiveSession(
+        sessionFenceRef.current,
+        requestUserId,
+        requestEpoch,
+      );
+
+    setShowAllSources(false);
+    setUploadTargetReqId(null);
+    setError(null);
+    try {
+      const selected = await fetchResearchJob(jobId, {
+        signal: controller.signal,
+        expectedUserId: requestUserId ?? undefined,
+      });
+      if (!isCurrent()) return;
+      setBundle(selected);
+    } catch (err) {
+      if (!isCurrent() || isAbortError(err)) return;
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Unable to load selected research lookup.",
+      );
+    } finally {
+      releaseRequestController(controller);
     }
   }
 
@@ -254,6 +474,91 @@ export function ResearchWorkspacePanel({
       : null;
   const activeConvError =
     error || latestJobForConversation?.error_message || null;
+
+  const summaryMeta = job
+    ? (() => {
+        const friendlyStatus = formatUserFriendlyResearchStatus(job.status);
+        const appSummary = job.application_summary ?? {};
+        const officialPortalHref = safeSourceHref(
+          appSummary.officialApplicationUrl,
+        );
+        const statusBadgeClasses = {
+          ok: "border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200",
+          warn: "border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-200",
+          bad: "border-destructive/30 bg-destructive/10 text-destructive",
+          info: "border-primary/30 bg-primary/10 text-primary",
+        }[friendlyStatus.tone];
+        const hasAttentionItems =
+          Boolean(appSummary.outdatedWarning) ||
+          stats.conflictingCount > 0 ||
+          stats.unverifiedCount > 0;
+        return {
+          friendlyStatus,
+          appSummary,
+          officialPortalHref,
+          statusBadgeClasses,
+          hasAttentionItems,
+        };
+      })()
+    : null;
+
+  const { primary: primarySources, remaining: remainingSources } =
+    selectPrimaryResearchSources(sources, requirements, 3);
+
+  const renderSourceItem = (src: ResearchSourceDto) => {
+    const badge = deriveSourceVerificationBadge(src, requirements);
+    const href = safeSourceHref(src.url);
+    const badgeClass = {
+      ok: "border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200",
+      warn: "border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-200",
+      bad: "border-destructive/30 bg-destructive/10 text-destructive",
+      neutral: "border-rule bg-muted text-ink-muted",
+    }[badge.tone];
+
+    return (
+      <li
+        key={src.id}
+        className="rounded-lg border border-rule bg-background p-3"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            {href ? (
+              <a
+                href={href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+              >
+                <span className="break-words">{src.title || src.domain}</span>
+                <ExternalLink
+                  className="h-3 w-3 shrink-0"
+                  aria-hidden="true"
+                />
+              </a>
+            ) : (
+              <span className="font-medium text-ink">
+                {src.title || src.domain}
+              </span>
+            )}
+            <p className="mt-0.5 text-[11px] text-ink-muted">
+              {formatFriendlySourceKind(src.source_kind)} · {src.domain}
+              {src.last_updated_text
+                ? ` · Updated ${src.last_updated_text}`
+                : ""}
+            </p>
+          </div>
+          <span
+            className={cn(
+              "shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-medium",
+              badgeClass,
+            )}
+          >
+            {badge.label}
+          </span>
+        </div>
+      </li>
+    );
+  };
 
   return (
     <section
@@ -294,6 +599,9 @@ export function ResearchWorkspacePanel({
 
       {/* Primary AI Intake Chatbot */}
       <ApplicationIntakeChat
+        key={`${userId ?? "anonymous"}:${sessionEpoch}`}
+        expectedUserId={userId}
+        sessionEpoch={sessionEpoch}
         conversation={conversation}
         onConversationChange={setConversation}
         onResetConversation={() => {
@@ -334,53 +642,36 @@ export function ResearchWorkspacePanel({
       ) : null}
 
       {/* Concise Application Research Summary */}
-      {job ? (() => {
-        const friendlyStatus = formatUserFriendlyResearchStatus(job.status);
-        const appSummary = job.application_summary ?? {};
-        const officialPortalHref = safeSourceHref(
-          appSummary.officialApplicationUrl,
-        );
-        const statusBadgeClasses = {
-          ok: "border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200",
-          warn: "border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-200",
-          bad: "border-destructive/30 bg-destructive/10 text-destructive",
-          info: "border-primary/30 bg-primary/10 text-primary",
-        }[friendlyStatus.tone];
-        const hasAttentionItems =
-          Boolean(appSummary.outdatedWarning) ||
-          stats.conflictingCount > 0 ||
-          stats.unverifiedCount > 0;
-
-        return (
-          <div className="rounded-xl border border-rule bg-card p-4 sm:p-5">
+      {job && summaryMeta ? (
+        <div className="rounded-xl border border-rule bg-card p-4 sm:p-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0 flex-1 space-y-1">
                 <h2 className="text-base font-semibold text-ink">
                   Application Summary
                 </h2>
                 <p className="text-xs leading-relaxed text-ink-muted">
-                  {friendlyStatus.isInProgress
-                    ? friendlyStatus.message
-                    : appSummary.eligibilitySummary?.trim() ||
-                      friendlyStatus.message}
+                  {summaryMeta.friendlyStatus.isInProgress
+                    ? summaryMeta.friendlyStatus.message
+                    : summaryMeta.appSummary.eligibilitySummary?.trim() ||
+                      summaryMeta.friendlyStatus.message}
                 </p>
               </div>
               <div className="flex shrink-0 items-center gap-2">
                 <span
                   className={cn(
                     "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium",
-                    statusBadgeClasses,
+                    summaryMeta.statusBadgeClasses,
                   )}
                 >
-                  {friendlyStatus.isInProgress ? (
+                  {summaryMeta.friendlyStatus.isInProgress ? (
                     <Loader2
                       className="h-3 w-3 animate-spin"
                       aria-hidden="true"
                     />
                   ) : null}
-                  {friendlyStatus.label}
+                  {summaryMeta.friendlyStatus.label}
                 </span>
-                {friendlyStatus.isInProgress ? (
+                {summaryMeta.friendlyStatus.isInProgress ? (
                   <button
                     type="button"
                     disabled={runningSteps}
@@ -398,14 +689,15 @@ export function ResearchWorkspacePanel({
               </div>
             </div>
 
-            {!friendlyStatus.isInProgress && appSummary.overallNotes?.trim() ? (
+            {!summaryMeta.friendlyStatus.isInProgress &&
+            summaryMeta.appSummary.overallNotes?.trim() ? (
               <p className="mt-2.5 text-xs leading-relaxed text-ink">
-                {appSummary.overallNotes.trim()}
+                {summaryMeta.appSummary.overallNotes.trim()}
               </p>
             ) : null}
 
             {/* Material warnings: conflicting, outdated, or unverified claims are NEVER hidden */}
-            {hasAttentionItems ? (
+            {summaryMeta.hasAttentionItems ? (
               <div
                 role="status"
                 className="mt-3.5 flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-900 dark:text-amber-200"
@@ -423,7 +715,7 @@ export function ResearchWorkspacePanel({
                       stats.conflictingCount > 0
                         ? `${stats.conflictingCount} requirement${stats.conflictingCount === 1 ? " has" : "s have"} conflicting information`
                         : null,
-                      appSummary.outdatedWarning
+                      summaryMeta.appSummary.outdatedWarning
                         ? "one or more sources may be outdated"
                         : null,
                       stats.unverifiedCount > 0
@@ -440,27 +732,28 @@ export function ResearchWorkspacePanel({
             ) : null}
 
             {/* Key practical facts: deadline, fee, official portal */}
-            {appSummary.applicationDeadline ||
-            appSummary.applicationFee ||
-            officialPortalHref ? (
+            {summaryMeta.appSummary.applicationDeadline ||
+            summaryMeta.appSummary.applicationFee ||
+            summaryMeta.officialPortalHref ? (
               <div className="mt-4 grid gap-2.5 text-xs sm:grid-cols-3">
                 <div className="rounded-lg border border-rule bg-background p-3">
                   <p className="text-[11px] text-ink-muted">Deadline</p>
                   <p className="mt-0.5 font-medium text-ink">
-                    {appSummary.applicationDeadline || "Not confirmed"}
+                    {summaryMeta.appSummary.applicationDeadline ||
+                      "Not confirmed"}
                   </p>
                 </div>
                 <div className="rounded-lg border border-rule bg-background p-3">
                   <p className="text-[11px] text-ink-muted">Application fee</p>
                   <p className="mt-0.5 font-medium text-ink">
-                    {appSummary.applicationFee || "Not confirmed"}
+                    {summaryMeta.appSummary.applicationFee || "Not confirmed"}
                   </p>
                 </div>
                 <div className="rounded-lg border border-rule bg-background p-3">
                   <p className="text-[11px] text-ink-muted">Official portal</p>
-                  {officialPortalHref ? (
+                  {summaryMeta.officialPortalHref ? (
                     <a
-                      href={officialPortalHref}
+                      href={summaryMeta.officialPortalHref}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="mt-0.5 inline-flex items-center gap-1 font-medium text-primary hover:underline"
@@ -505,9 +798,8 @@ export function ResearchWorkspacePanel({
                 ))}
               </div>
             ) : null}
-          </div>
-        );
-      })() : null}
+        </div>
+      ) : null}
 
       {/* Personalized Verified Document Checklist & Acquisition Guides */}
       {requirements.length > 0 ? (
@@ -585,72 +877,8 @@ export function ResearchWorkspacePanel({
       ) : null}
 
       {/* Key Authoritative Sources (2–3 default, expandable for remaining) & Recent Lookups */}
-      {sources.length > 0 || history.length > 1 ? (() => {
-        const { primary, remaining } = selectPrimaryResearchSources(
-          sources,
-          requirements,
-          3,
-        );
-
-        const renderSourceItem = (src: ResearchSourceDto) => {
-          const badge = deriveSourceVerificationBadge(src, requirements);
-          const href = safeSourceHref(src.url);
-          const badgeClass = {
-            ok: "border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200",
-            warn: "border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-200",
-            bad: "border-destructive/30 bg-destructive/10 text-destructive",
-            neutral: "border-rule bg-muted text-ink-muted",
-          }[badge.tone];
-
-          return (
-            <li
-              key={src.id}
-              className="rounded-lg border border-rule bg-background p-3"
-            >
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="min-w-0 flex-1">
-                  {href ? (
-                    <a
-                      href={href}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
-                    >
-                      <span className="break-words">
-                        {src.title || src.domain}
-                      </span>
-                      <ExternalLink
-                        className="h-3 w-3 shrink-0"
-                        aria-hidden="true"
-                      />
-                    </a>
-                  ) : (
-                    <span className="font-medium text-ink">
-                      {src.title || src.domain}
-                    </span>
-                  )}
-                  <p className="mt-0.5 text-[11px] text-ink-muted">
-                    {formatFriendlySourceKind(src.source_kind)} · {src.domain}
-                    {src.last_updated_text
-                      ? ` · Updated ${src.last_updated_text}`
-                      : ""}
-                  </p>
-                </div>
-                <span
-                  className={cn(
-                    "shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-medium",
-                    badgeClass,
-                  )}
-                >
-                  {badge.label}
-                </span>
-              </div>
-            </li>
-          );
-        };
-
-        return (
-          <div className="grid gap-4 lg:grid-cols-2">
+      {sources.length > 0 || history.length > 1 ? (
+        <div className="grid gap-4 lg:grid-cols-2">
             {sources.length > 0 ? (
               <div className="rounded-xl border border-rule bg-card p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -659,15 +887,15 @@ export function ResearchWorkspacePanel({
                     Key Sources
                   </h3>
                   <span className="text-[11px] text-ink-muted">
-                    Showing {showAllSources ? sources.length : primary.length} of{" "}
+                    Showing {showAllSources ? sources.length : primarySources.length} of{" "}
                     {sources.length}
                   </span>
                 </div>
                 <ul className="mt-3 space-y-2 text-xs">
-                  {primary.map(renderSourceItem)}
-                  {showAllSources ? remaining.map(renderSourceItem) : null}
+                  {primarySources.map(renderSourceItem)}
+                  {showAllSources ? remainingSources.map(renderSourceItem) : null}
                 </ul>
-                {remaining.length > 0 ? (
+                {remainingSources.length > 0 ? (
                   <button
                     type="button"
                     aria-expanded={showAllSources}
@@ -712,9 +940,7 @@ export function ResearchWorkspacePanel({
                         <button
                           type="button"
                           onClick={() => {
-                            setShowAllSources(false);
-                            setUploadTargetReqId(null);
-                            void fetchResearchJob(item.id).then(setBundle);
+                            void handleSelectHistoryJob(item.id);
                           }}
                           className="flex w-full items-center justify-between gap-2 rounded-lg border border-rule bg-background p-2.5 text-left transition hover:bg-muted"
                         >
@@ -734,9 +960,8 @@ export function ResearchWorkspacePanel({
                 </ul>
               </div>
             ) : null}
-          </div>
-        );
-      })() : null}
+        </div>
+      ) : null}
 
       {uploadTargetReqId && job ? (
         (() => {

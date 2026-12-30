@@ -79,6 +79,7 @@ const ONBOARDING_STEPS = [
 ] as const;
 
 interface DashboardApplicationsProps {
+  userId?: string;
   initialApplications: ApplicationSummary[];
   applicationTypes: ApplicationTypeSummary[];
   starterTemplates?: SystemRequirementSummary[];
@@ -100,6 +101,7 @@ function matchesEffectiveFilter(
 }
 
 export function DashboardApplications({
+  userId,
   initialApplications,
   applicationTypes,
   starterTemplates = [],
@@ -111,6 +113,12 @@ export function DashboardApplications({
   const router = useRouter();
   const [applications, setApplications] =
     React.useState<ApplicationSummary[]>(initialApplications);
+  const [trackedInitialApps, setTrackedInitialApps] =
+    React.useState<ApplicationSummary[]>(initialApplications);
+  if (initialApplications !== trackedInitialApps) {
+    setTrackedInitialApps(initialApplications);
+    setApplications(initialApplications);
+  }
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false);
   const [mobileNavOpen, setMobileNavOpen] = React.useState(false);
 
@@ -384,6 +392,8 @@ export function DashboardApplications({
       <div className="flex flex-col gap-6">
         {/* Prominent AI Research, Intake Chatbot & Document Acquisition Starting Experience */}
         <ResearchWorkspacePanel
+          key={userId ?? "anonymous"}
+          userId={userId}
           applications={applications.map((a) => ({ id: a.id, title: a.title }))}
           onCreateApplicationClick={(ctx) => {
             setPendingResearchContext(ctx ?? null);

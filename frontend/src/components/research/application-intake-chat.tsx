@@ -16,6 +16,12 @@ import { cn } from "cn";
 import { sendIntakeChatMessage } from "@/lib/research/client";
 import { resolveResearchCtaState } from "@/lib/research/readiness";
 import {
+  advanceSessionFence,
+  createSessionFenceState,
+  isAbortError,
+  isRequestForActiveSession,
+} from "@/lib/supabase/session-isolation";
+import {
   CATEGORY_PRESETS,
   type ApplicationIntakeContext,
   type IntakeConversationDto,
@@ -24,6 +30,8 @@ import {
 } from "@/lib/research/types";
 
 interface ApplicationIntakeChatProps {
+  expectedUserId?: string;
+  sessionEpoch?: number;
   conversation: IntakeConversationDto | null;
   onConversationChange: (conversation: IntakeConversationDto) => void;
   onResetConversation?: () => void;
@@ -85,6 +93,8 @@ const CONTEXT_FIELDS: Array<{
 ];
 
 export function ApplicationIntakeChat({
+  expectedUserId,
+  sessionEpoch = 1,
   conversation,
   onConversationChange,
   onResetConversation,
@@ -114,6 +124,21 @@ export function ApplicationIntakeChat({
   const [draftContext, setDraftContext] =
     React.useState<ApplicationIntakeContext>({});
   const transcriptEndRef = React.useRef<HTMLDivElement>(null);
+  const requestFenceRef = React.useRef(
+    createSessionFenceState(expectedUserId ?? null, sessionEpoch),
+  );
+  const activeAbortRef = React.useRef<AbortController | null>(null);
+
+  React.useEffect(() => {
+    requestFenceRef.current = advanceSessionFence(
+      requestFenceRef.current,
+      expectedUserId ?? null,
+    );
+    return () => {
+      activeAbortRef.current?.abort();
+      activeAbortRef.current = null;
+    };
+  }, [expectedUserId, sessionEpoch]);
 
   const messages = conversation?.messages ?? [];
 
@@ -125,14 +150,33 @@ export function ApplicationIntakeChat({
     const text = (rawText ?? input).trim();
     if (!text || sending) return;
 
+    const requestUserId = requestFenceRef.current.activeUserId;
+    const requestEpoch = requestFenceRef.current.epoch;
+    const controller = new AbortController();
+    activeAbortRef.current?.abort();
+    activeAbortRef.current = controller;
+    const isCurrent = () =>
+      isRequestForActiveSession(
+        requestFenceRef.current,
+        requestUserId,
+        requestEpoch,
+      );
+
     setError(null);
     setPendingUserMessage(text);
     setSending(true);
     try {
-      const res = await sendIntakeChatMessage({
-        conversationId: conversation?.id ?? null,
-        message: text,
-      });
+      const res = await sendIntakeChatMessage(
+        {
+          conversationId: conversation?.id ?? null,
+          message: text,
+        },
+        {
+          signal: controller.signal,
+          expectedUserId: requestUserId ?? undefined,
+        },
+      );
+      if (!isCurrent()) return;
       onConversationChange(res.conversation);
       setReadinessSignal({
         ready_for_research: res.ready_for_research,
@@ -145,27 +189,52 @@ export function ApplicationIntakeChat({
       setWhyMoreInfo(res.whyMoreInfoMatters ?? null);
       if (!rawText) setInput("");
     } catch (err) {
+      if (!isCurrent() || isAbortError(err)) return;
       setError(
         err instanceof Error
           ? err.message
           : "Unable to send message right now. Please try again.",
       );
     } finally {
-      setPendingUserMessage(null);
-      setSending(false);
+      if (isCurrent()) {
+        setPendingUserMessage(null);
+        setSending(false);
+      }
+      if (activeAbortRef.current === controller) {
+        activeAbortRef.current = null;
+      }
     }
   }
 
   async function handleSaveCorrections(e: React.FormEvent) {
     e.preventDefault();
     if (sending) return;
+    const requestUserId = requestFenceRef.current.activeUserId;
+    const requestEpoch = requestFenceRef.current.epoch;
+    const controller = new AbortController();
+    activeAbortRef.current?.abort();
+    activeAbortRef.current = controller;
+    const isCurrent = () =>
+      isRequestForActiveSession(
+        requestFenceRef.current,
+        requestUserId,
+        requestEpoch,
+      );
+
     setError(null);
     setSending(true);
     try {
-      const res = await sendIntakeChatMessage({
-        conversationId: conversation?.id ?? null,
-        contextOverride: draftContext,
-      });
+      const res = await sendIntakeChatMessage(
+        {
+          conversationId: conversation?.id ?? null,
+          contextOverride: draftContext,
+        },
+        {
+          signal: controller.signal,
+          expectedUserId: requestUserId ?? undefined,
+        },
+      );
+      if (!isCurrent()) return;
       onConversationChange(res.conversation);
       // Invalidate any prior readiness decision immediately after context edits.
       setReadinessSignal({
@@ -181,13 +250,19 @@ export function ApplicationIntakeChat({
       setEditingContext(false);
       onDetailsChanged?.();
     } catch (err) {
+      if (!isCurrent() || isAbortError(err)) return;
       setError(
         err instanceof Error
           ? err.message
           : "Unable to update application details.",
       );
     } finally {
-      setSending(false);
+      if (isCurrent()) {
+        setSending(false);
+      }
+      if (activeAbortRef.current === controller) {
+        activeAbortRef.current = null;
+      }
     }
   }
 
