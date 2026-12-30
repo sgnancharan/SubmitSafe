@@ -89,9 +89,14 @@ export function SignupForm() {
         role="note"
         className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200"
       >
-        Temporary preview demo access: registration uses a 6-digit preview
-        access code verified by the server. This does not verify email
-        ownership and is not enabled for production.
+        <p className="font-semibold">Temporary demo access</p>
+        <p className="mt-1">
+          Enter <strong className="font-semibold">000000</strong> as your
+          registration code to create a demo account.
+        </p>
+        <p className="mt-1">
+          For demo purposes only. This does not verify email ownership.
+        </p>
       </div>
 
       <FormStatusBanner variant="error" message={formError} />
