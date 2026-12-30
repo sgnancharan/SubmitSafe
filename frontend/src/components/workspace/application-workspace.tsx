@@ -232,10 +232,14 @@ export function ApplicationWorkspace({
         {activeTab === "analysis" ? (
           <AnalysisPanel
             applicationId={data.application.id}
+            applicationTitle={data.application.title}
             runs={data.verificationRuns}
             findings={data.latestFindings}
+            documents={data.documents}
+            checklistSummary={checklistSummary}
             hasConfirmedRequirements={checklistSummary.totalConfirmed > 0}
             onAnalysisComplete={refreshWorkspace}
+            onNavigateTab={(t) => setActiveTab(t)}
           />
         ) : null}
 
@@ -243,8 +247,11 @@ export function ApplicationWorkspace({
           <SmartFixCenter
             applicationId={data.application.id}
             findings={data.latestFindings}
+            documents={data.documents}
+            activeRun={activeRun}
             hasConfirmedRequirements={checklistSummary.totalConfirmed > 0}
             onRefresh={refreshWorkspace}
+            onNavigateTab={(t) => setActiveTab(t)}
           />
         ) : null}
 

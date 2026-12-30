@@ -1,64 +1,121 @@
 "use client";
 
-import { RefreshCw, Wrench } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowRight,
+  ExternalLink,
+  Eye,
+  Loader2,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Upload,
+} from "lucide-react";
 import * as React from "react";
-import { FormStatusBanner } from "@/components/auth/form-feedback";
+import { cn } from "cn";
 import {
-  ReviewStatusBadge,
-  SeverityBadge,
-} from "@/components/workspace/status-badge";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+  EmptyStatePanel,
+  ErrorStateBanner,
+  PorcelainDialog,
+  StatusPill,
+} from "@/components/design-system";
 import { getBrowserEdgeClient } from "@/lib/api/browser-edge-client";
-import {
-  EdgeFunctionError,
-  type UserReviewStatus,
-  type VerificationFindingDto,
+import type {
+  UserReviewStatus,
+  VerificationFindingDto,
 } from "@/lib/api/edge-client";
+import { createClient } from "@/lib/supabase/client";
+import { validateDocumentFileForUpload } from "@/lib/workspace/document-helpers";
 import {
   canManuallyResolveFinding,
   FINDING_CATEGORY_LABELS,
   groupFindingsBySeverity,
   SEVERITY_ORDER,
 } from "@/lib/workspace/findings-helpers";
+import {
+  filterAndSortFindings,
+  formatRevalidationError,
+  resolveCrossDocumentEvidence,
+  REVIEW_STATUS_META,
+  SEVERITY_META,
+  WHY_IT_MATTERS,
+} from "@/lib/workspace/readiness-helpers";
+import type {
+  VerificationRunSummary,
+  WorkspaceDocumentSummary,
+} from "@/lib/workspace/server-queries";
 import { uploadDocumentDirectToStorage } from "@/lib/workspace/storage-upload";
 
 interface SmartFixCenterProps {
   applicationId: string;
   findings: VerificationFindingDto[];
+  documents?: WorkspaceDocumentSummary[];
+  activeRun?: VerificationRunSummary | null;
   hasConfirmedRequirements: boolean;
   onRefresh: () => void;
+  onNavigateTab?: (tab: "checklist" | "analysis") => void;
 }
 
 export function SmartFixCenter({
   applicationId,
   findings,
+  documents = [],
+  activeRun = null,
   hasConfirmedRequirements,
   onRefresh,
+  onNavigateTab,
 }: SmartFixCenterProps) {
   const replaceInputRef = React.useRef<HTMLInputElement>(null);
+  const inFlightRef = React.useRef(false);
+
   const [targetDocId, setTargetDocId] = React.useState<string | null>(null);
+  const [targetDocLabel, setTargetDocLabel] = React.useState<string>("document");
   const [busyFindingId, setBusyFindingId] = React.useState<string | null>(null);
+  const [replacingDocId, setReplacingDocId] = React.useState<string | null>(
+    null,
+  );
   const [revalidating, setRevalidating] = React.useState(false);
+  const [pendingRevalidation, setPendingRevalidation] = React.useState(false);
+  const [query, setQuery] = React.useState("");
+  const [statusFilter, setStatusFilter] = React.useState<
+    "all" | "open" | UserReviewStatus
+  >("all");
   const [banner, setBanner] = React.useState<{
-    variant: "error" | "success" | "info";
+    tone: "ok" | "err" | "info";
+    title: string;
     message: string;
+    retryable?: boolean;
+  } | null>(null);
+  const [previewState, setPreviewState] = React.useState<{
+    title: string;
+    filename: string;
+    url: string | null;
+    mimeType: string;
+    loading: boolean;
+    error: string | null;
   } | null>(null);
 
-  const grouped = groupFindingsBySeverity(findings);
+  const filtered = React.useMemo(
+    () =>
+      filterAndSortFindings(findings, {
+        query,
+        severityFilter: "all",
+        statusFilter,
+      }),
+    [findings, query, statusFilter],
+  );
+  const grouped = groupFindingsBySeverity(filtered);
+  const isStale = Boolean(activeRun?.is_stale) || pendingRevalidation;
 
   async function handleReviewStatus(
     finding: VerificationFindingDto,
     nextStatus: UserReviewStatus,
     confirmManualResolution = false,
   ) {
+    if (inFlightRef.current) {
+      return;
+    }
+    inFlightRef.current = true;
     setBanner(null);
     setBusyFindingId(finding.id);
 
@@ -70,55 +127,60 @@ export function SmartFixCenter({
         ...(confirmManualResolution ? { confirmManualResolution: true } : {}),
       });
       setBanner({
-        variant: "success",
+        tone: "ok",
+        title: "Status updated",
         message: `Updated finding review status to "${nextStatus}".`,
       });
       onRefresh();
     } catch (err) {
+      const mapped = formatRevalidationError(err);
       setBanner({
-        variant: "error",
-        message: err instanceof EdgeFunctionError
-          ? err.message
-          : "Unable to update finding review status.",
+        tone: "err",
+        title: mapped.title,
+        message: mapped.message,
+        retryable: mapped.retryable,
       });
     } finally {
+      inFlightRef.current = false;
       setBusyFindingId(null);
     }
   }
 
   async function handleRevalidate() {
-    if (revalidating) {
+    if (inFlightRef.current || revalidating) {
       return;
     }
+    inFlightRef.current = true;
     setBanner(null);
     setRevalidating(true);
+
     try {
       const client = getBrowserEdgeClient();
       await client.revalidateApplication({
         applicationId,
-        invalidationReason: "manual",
+        invalidationReason: pendingRevalidation ? "document_replaced" : "manual",
       });
+      setPendingRevalidation(false);
       setBanner({
-        variant: "success",
-        message: "Revalidation complete. Updated findings and score recorded.",
+        tone: "ok",
+        title: "Revalidation complete",
+        message:
+          "Updated scores and verification findings have been recorded from the backend.",
       });
       onRefresh();
     } catch (err) {
-      setErrorMessage(err);
+      // Never auto-retry state-changing revalidation requests.
+      const mapped = formatRevalidationError(err);
+      setBanner({
+        tone: "err",
+        title: mapped.title,
+        message: mapped.message,
+        retryable: mapped.retryable,
+      });
     } finally {
+      inFlightRef.current = false;
       setRevalidating(false);
     }
-  }
-
-  function setErrorMessage(err: unknown) {
-    setBanner({
-      variant: "error",
-      message: err instanceof EdgeFunctionError
-        ? err.message
-        : err instanceof Error
-          ? err.message
-          : "Operation failed.",
-    });
   }
 
   async function handleReplaceFile(event: React.ChangeEvent<HTMLInputElement>) {
@@ -129,8 +191,30 @@ export function SmartFixCenter({
     }
 
     setBanner(null);
-    setRevalidating(true);
+    const validation = validateDocumentFileForUpload({
+      name: file.name,
+      type: file.type,
+      size: file.size,
+    });
+    if (!validation.valid) {
+      setBanner({
+        tone: "err",
+        title: "Replacement file rejected",
+        message: validation.error ?? "Unsupported file format or size.",
+      });
+      event.target.value = "";
+      return;
+    }
+
+    if (inFlightRef.current) {
+      event.target.value = "";
+      return;
+    }
+    inFlightRef.current = true;
+    setReplacingDocId(oldDocId);
+
     try {
+      // Existing valid document is never discarded unless upload + replace both succeed.
       const uploadedNew = await uploadDocumentDirectToStorage({
         applicationId,
         file,
@@ -140,33 +224,77 @@ export function SmartFixCenter({
         oldDocumentId: oldDocId,
         newDocumentId: uploadedNew.id,
       });
-      await client.revalidateApplication({
-        applicationId,
-        invalidationReason: "document_replaced",
-      });
+      setPendingRevalidation(true);
       setBanner({
-        variant: "success",
-        message:
-          `Replaced document with "${file.name}" and revalidated your application.`,
+        tone: "info",
+        title: "Document replaced — revalidation required",
+        message: `Replaced ${targetDocLabel} with "${file.name}". Findings stay open until you run Revalidate application and the backend confirms the fix.`,
       });
       onRefresh();
     } catch (err) {
-      setErrorMessage(err);
+      const mapped = formatRevalidationError(err);
+      setBanner({
+        tone: "err",
+        title: mapped.title,
+        message: `${mapped.message} Your previous document was preserved.`,
+        retryable: mapped.retryable,
+      });
     } finally {
-      setRevalidating(false);
+      inFlightRef.current = false;
+      setReplacingDocId(null);
       setTargetDocId(null);
-      if (replaceInputRef.current) {
-        replaceInputRef.current.value = "";
+      event.target.value = "";
+    }
+  }
+
+  async function handlePreviewDoc(doc: WorkspaceDocumentSummary) {
+    setPreviewState({
+      title: doc.original_filename,
+      filename: doc.document_type.replace(/_/g, " "),
+      url: null,
+      mimeType: doc.mime_type,
+      loading: true,
+      error: null,
+    });
+
+    try {
+      const supabase = createClient();
+      const { data, error } = await supabase.storage
+        .from("application-documents")
+        .createSignedUrl(doc.storage_path, 60);
+
+      if (error || !data?.signedUrl) {
+        setPreviewState((prev) =>
+          prev
+            ? {
+                ...prev,
+                loading: false,
+                error:
+                  "Unable to generate a short-lived signed preview URL for this private file.",
+              }
+            : null,
+        );
+        return;
       }
+
+      setPreviewState((prev) =>
+        prev ? { ...prev, loading: false, url: data.signedUrl } : null,
+      );
+    } catch {
+      setPreviewState((prev) =>
+        prev
+          ? {
+              ...prev,
+              loading: false,
+              error: "Unable to load preview right now.",
+            }
+          : null,
+      );
     }
   }
 
   return (
     <div className="space-y-6">
-      {banner ? (
-        <FormStatusBanner variant={banner.variant} message={banner.message} />
-      ) : null}
-
       <input
         ref={replaceInputRef}
         type="file"
@@ -175,187 +303,508 @@ export function SmartFixCenter({
         onChange={(e) => void handleReplaceFile(e)}
       />
 
-      <Card className="border border-border/80 bg-card/90">
-        <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <Wrench className="size-4 text-primary" aria-hidden="true" />
-              <CardTitle className="text-base">Smart Fix Center</CardTitle>
-            </div>
-            <CardDescription className="text-xs">
-              Findings grouped by severity. Error and critical issues require
-              document fixes and revalidation before resolution.
-            </CardDescription>
+      {/* Header */}
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div className="space-y-1">
+          <h1 className="text-3xl font-bold tracking-[-0.03em] text-ink sm:text-[34px]">
+            Smart Fix{" "}
+            <span className="font-serif text-[1.1em] font-normal italic text-electric">
+              Center
+            </span>
+          </h1>
+          <p className="text-sm text-ink-muted">
+            Prioritized fixes grouped by backend severity. Critical and error
+            findings stay open until revalidation confirms the resolution.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          disabled={revalidating || replacingDocId !== null || !hasConfirmedRequirements}
+          onClick={() => void handleRevalidate()}
+          className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-electric px-4 text-xs font-semibold text-white ss-transition hover:bg-electric-hover disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {revalidating ? (
+            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+          ) : (
+            <RefreshCw className="size-3.5" aria-hidden="true" />
+          )}
+          {revalidating ? "Revalidating..." : "Revalidate application"}
+        </button>
+      </div>
+
+      {/* Stale / Pending revalidation banner */}
+      {isStale ? (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning-border bg-warning-bg px-4 py-3 text-xs"
+        >
+          <div className="flex items-start gap-2">
+            <AlertTriangle
+              className="mt-0.5 size-4 shrink-0 text-warning"
+              aria-hidden="true"
+            />
+            <p className="leading-relaxed text-ink">
+              <strong className="text-warning">
+                Revalidation needed:
+              </strong>{" "}
+              A document replacement or rule change occurred. Existing findings
+              remain open until a fresh revalidation run confirms the fix.
+            </p>
+          </div>
+          {onNavigateTab ? (
+            <button
+              type="button"
+              onClick={() => onNavigateTab("analysis")}
+              className="font-semibold text-electric hover:underline"
+            >
+              View readiness report
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* Action feedback banner */}
+      {banner ? (
+        banner.tone === "err" ? (
+          <ErrorStateBanner
+            title={banner.title}
+            message={banner.message}
+            onRetry={
+              banner.retryable ? () => void handleRevalidate() : undefined
+            }
+          />
+        ) : (
+          <div
+            role="status"
+            className={cn(
+              "rounded-xl border px-4 py-3 text-xs",
+              banner.tone === "ok"
+                ? "border-success-border bg-success-bg text-success"
+                : "border-info-border bg-info-bg text-ink",
+            )}
+          >
+            <strong className="font-semibold">{banner.title}:</strong>{" "}
+            {banner.message}
+          </div>
+        )
+      ) : null}
+
+      {/* Filter toolbar */}
+      {findings.length > 0 ? (
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="relative w-full sm:max-w-xs">
+            <Search
+              className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-subtle"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search issues..."
+              aria-label="Search Smart Fix issues"
+              className="h-9 w-full rounded-lg border border-rule-strong bg-card pl-9 pr-3 text-sm text-ink placeholder:text-ink-subtle outline-none focus:border-electric focus:ring-3 focus:ring-electric-tint"
+            />
           </div>
 
-          <Button
-            type="button"
-            size="sm"
-            variant="secondary"
-            disabled={revalidating || !hasConfirmedRequirements}
-            onClick={() => void handleRevalidate()}
-            className="gap-1.5"
+          <div
+            className="flex flex-wrap gap-1.5"
+            role="group"
+            aria-label="Filter by issue status"
           >
-            <RefreshCw className="size-3.5" aria-hidden="true" />
-            {revalidating ? "Revalidating..." : "Revalidate Application"}
-          </Button>
-        </CardHeader>
+            {(
+              [
+                ["all", "All"],
+                ["open", "Open"],
+                ["acknowledged", "Acknowledged"],
+                ["resolved", "Resolved"],
+                ["dismissed", "Dismissed"],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setStatusFilter(key)}
+                className={cn(
+                  "rounded-full border px-3 py-1 text-xs font-medium ss-transition",
+                  statusFilter === key
+                    ? "border-electric bg-electric text-white"
+                    : "border-rule-strong bg-card text-ink-muted hover:border-ink hover:text-ink",
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
 
-        <CardContent className="space-y-6">
-          {findings.length === 0 ? (
-            <p className="rounded-lg border border-border/70 bg-background/40 px-4 py-6 text-center text-sm text-muted-foreground">
-              No active findings to fix. Run Readiness Analysis after uploading
-              documents to inspect actionable issues here.
-            </p>
-          ) : (
-            SEVERITY_ORDER.map((severity) => {
-              const items = grouped[severity];
-              if (items.length === 0) {
-                return null;
-              }
+      {/* Findings list grouped strictly by severity */}
+      {findings.length === 0 ? (
+        <EmptyStatePanel
+          title="No active findings to fix"
+          description="Run Readiness Analysis after uploading documents to inspect actionable issues here."
+          action={
+            onNavigateTab ? (
+              <button
+                type="button"
+                onClick={() => onNavigateTab("analysis")}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-electric px-4 text-xs font-semibold text-white hover:bg-electric-hover"
+              >
+                Open Readiness Report
+                <ArrowRight className="size-3.5" aria-hidden="true" />
+              </button>
+            ) : undefined
+          }
+        />
+      ) : filtered.length === 0 ? (
+        <EmptyStatePanel
+          title="No issues match this filter"
+          description="Clear search or switch status filter back to All."
+        />
+      ) : (
+        <div className="space-y-6">
+          {SEVERITY_ORDER.map((severity) => {
+            const items = grouped[severity];
+            if (items.length === 0) {
+              return null;
+            }
+            const sevMeta = SEVERITY_META[severity];
 
-              return (
-                <section key={severity} className="space-y-3">
-                  <div className="flex items-center gap-2">
-                    <SeverityBadge severity={severity} />
-                    <span className="text-xs font-medium text-muted-foreground">
-                      {items.length} issue(s)
-                    </span>
-                  </div>
+            return (
+              <section key={severity} className="space-y-3">
+                <div className="flex items-center gap-2">
+                  <StatusPill tone={sevMeta.tone} showDot>
+                    {sevMeta.label}
+                  </StatusPill>
+                  <span className="font-mono text-[11px] text-ink-subtle tabular-nums">
+                    {items.length} issue{items.length === 1 ? "" : "s"}
+                  </span>
+                </div>
 
-                  <div className="space-y-3">
-                    {items.map((finding) => {
-                      const isBusy =
-                        busyFindingId === finding.id || revalidating;
-                      const manualResolveAllowed =
-                        canManuallyResolveFinding(finding);
+                <div className="space-y-3">
+                  {items.map((finding) => {
+                    const isBusy =
+                      busyFindingId === finding.id ||
+                      revalidating ||
+                      (finding.document_id !== null &&
+                        replacingDocId === finding.document_id);
+                    const manualResolveAllowed =
+                      canManuallyResolveFinding(finding);
+                    const revMeta =
+                      REVIEW_STATUS_META[finding.user_review_status];
+                    const affectedDoc = finding.document_id
+                      ? documents.find((d) => d.id === finding.document_id)
+                      : null;
+                    const crossEv = resolveCrossDocumentEvidence(
+                      finding,
+                      documents,
+                    );
+                    const refDoc = crossEv
+                      ? documents.find(
+                          (d) => d.id === crossEv.referenceDocumentId,
+                        )
+                      : null;
+                    const misDoc = crossEv
+                      ? documents.find(
+                          (d) => d.id === crossEv.mismatchedDocumentId,
+                        )
+                      : null;
 
-                      return (
-                        <div
-                          key={finding.id}
-                          className="space-y-3 rounded-xl border border-border/75 bg-background/45 p-4"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <Badge variant="outline">
-                              {FINDING_CATEGORY_LABELS[finding.finding_type] ??
-                                finding.finding_type}
-                            </Badge>
-                            <ReviewStatusBadge
-                              status={finding.user_review_status}
-                            />
+                    return (
+                      <article
+                        key={finding.id}
+                        className={cn(
+                          "space-y-4 rounded-xl border bg-card p-5 shadow-[var(--shadow-paper)]",
+                          finding.severity === "critical" ||
+                            finding.severity === "error"
+                            ? "border-error-border"
+                            : finding.severity === "warning"
+                              ? "border-warning-border"
+                              : "border-rule-strong",
+                        )}
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h3 className="text-[15px] font-bold text-ink">
+                                {FINDING_CATEGORY_LABELS[
+                                  finding.finding_type
+                                ] ?? finding.finding_type}
+                              </h3>
+                              <StatusPill tone={revMeta.tone}>
+                                {revMeta.label}
+                              </StatusPill>
+                            </div>
+                            <p className="text-sm leading-snug text-ink-muted">
+                              {finding.description}
+                            </p>
                           </div>
 
-                          <p className="text-sm font-medium text-foreground">
-                            {finding.description}
-                          </p>
-
-                          {finding.suggested_action ? (
-                            <p className="rounded-lg border border-primary/25 bg-primary/10 px-3 py-2 text-xs leading-relaxed text-blue-100">
-                              Recommended action: {finding.suggested_action}
-                            </p>
+                          {affectedDoc ? (
+                            <button
+                              type="button"
+                              onClick={() => void handlePreviewDoc(affectedDoc)}
+                              className="inline-flex items-center gap-1 rounded-md border border-rule-strong bg-porcelain px-2.5 py-1 text-xs font-semibold text-ink ss-transition hover:border-electric hover:text-electric"
+                            >
+                              <Eye className="size-3.5" aria-hidden="true" />
+                              Preview
+                            </button>
                           ) : null}
+                        </div>
 
-                          {finding.severity === "error" ||
-                            finding.severity === "critical" ? (
-                              <p className="text-[11px] text-muted-foreground">
-                                Error and critical findings remain unresolved
-                                until a new revalidation run confirms the fix.
-                              </p>
-                            ) : null}
+                        <p className="text-xs leading-relaxed text-ink-muted">
+                          <strong className="font-semibold text-ink">
+                            Why it matters:{" "}
+                          </strong>
+                          {WHY_IT_MATTERS[finding.finding_type]}
+                        </p>
 
-                          <div className="flex flex-wrap items-center gap-2">
-                            {finding.document_id ? (
-                              <Button
-                                type="button"
-                                size="xs"
-                                disabled={isBusy}
-                                onClick={() => {
-                                  setTargetDocId(finding.document_id);
-                                  replaceInputRef.current?.click();
-                                }}
-                                className="gap-1"
-                              >
-                                <RefreshCw
-                                  className="size-3"
+                        {/* Side-by-side real extracted evidence comparison */}
+                        {crossEv ? (
+                          <div className="space-y-2 rounded-xl border border-rule-strong bg-porcelain-recessed p-3.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-ink-subtle">
+                                Side-by-side extracted evidence ·{" "}
+                                {crossEv.fieldLabel}
+                              </span>
+                            </div>
+                            <div className="grid gap-2.5 sm:grid-cols-2">
+                              <div className="space-y-1.5 rounded-lg border border-rule-strong bg-card p-3">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="truncate font-mono text-[10.5px] text-ink-subtle">
+                                    {crossEv.referenceDocumentName}
+                                  </span>
+                                  {refDoc ? (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void handlePreviewDoc(refDoc)
+                                      }
+                                      className="text-[11px] font-semibold text-electric hover:underline"
+                                    >
+                                      View
+                                    </button>
+                                  ) : null}
+                                </div>
+                                <div className="rounded-md border border-rule bg-porcelain-subtle px-2.5 py-1.5 text-sm font-semibold text-ink">
+                                  {crossEv.referenceValue ??
+                                    "Not extracted"}
+                                </div>
+                              </div>
+
+                              <div className="space-y-1.5 rounded-lg border border-warning-border bg-card p-3">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="truncate font-mono text-[10.5px] text-warning">
+                                    {crossEv.mismatchedDocumentName}
+                                  </span>
+                                  {misDoc ? (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void handlePreviewDoc(misDoc)
+                                      }
+                                      className="text-[11px] font-semibold text-electric hover:underline"
+                                    >
+                                      View
+                                    </button>
+                                  ) : null}
+                                </div>
+                                <div className="rounded-md border border-warning-border bg-warning-bg px-2.5 py-1.5 text-sm font-semibold text-ink">
+                                  {crossEv.mismatchedValue ??
+                                    "Not extracted"}
+                                </div>
+                              </div>
+                            </div>
+                            <p className="text-[11px] text-ink-muted">
+                              Never edit or alter official identity documents or
+                              certificates. Correct your editable draft form or
+                              request a corrected official reissue from the
+                              issuing office.
+                            </p>
+                          </div>
+                        ) : null}
+
+                        {/* Recommended action */}
+                        {finding.suggested_action ? (
+                          <div className="rounded-lg border border-electric-tint bg-electric-wash/75 px-3.5 py-2.5 text-xs leading-relaxed text-ink">
+                            <strong className="text-electric">
+                              Correction guidance:{" "}
+                            </strong>
+                            {finding.suggested_action}
+                          </div>
+                        ) : null}
+
+                        {finding.severity === "error" ||
+                        finding.severity === "critical" ? (
+                          <div className="flex items-center gap-1.5 text-[11px] text-ink-subtle">
+                            <ShieldCheck
+                              className="size-3.5 shrink-0 text-electric"
+                              aria-hidden="true"
+                            />
+                            <span>
+                              Error and critical findings remain unresolved
+                              until document replacement and revalidation confirm
+                              the fix.
+                            </span>
+                          </div>
+                        ) : null}
+
+                        {/* Actions */}
+                        <div className="flex flex-wrap items-center gap-2 border-t border-rule pt-3">
+                          {finding.document_id ? (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => {
+                                setTargetDocId(finding.document_id);
+                                setTargetDocLabel(
+                                  affectedDoc?.original_filename ?? "document",
+                                );
+                                replaceInputRef.current?.click();
+                              }}
+                              className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-electric px-3 text-xs font-semibold text-white ss-transition hover:bg-electric-hover disabled:opacity-50 sm:w-auto"
+                            >
+                              {replacingDocId === finding.document_id ? (
+                                <Loader2
+                                  className="size-3.5 animate-spin"
                                   aria-hidden="true"
                                 />
-                                Replace Document &amp; Revalidate
-                              </Button>
-                            ) : null}
+                              ) : (
+                                <Upload
+                                  className="size-3.5"
+                                  aria-hidden="true"
+                                />
+                              )}
+                              {replacingDocId === finding.document_id
+                                ? "Replacing..."
+                                : "Replace document"}
+                            </button>
+                          ) : finding.finding_type === "missing_document" &&
+                            onNavigateTab ? (
+                            <button
+                              type="button"
+                              onClick={() => onNavigateTab("checklist")}
+                              className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-electric px-3 text-xs font-semibold text-white hover:bg-electric-hover sm:w-auto"
+                            >
+                              <Upload className="size-3.5" aria-hidden="true" />
+                              Upload in checklist
+                            </button>
+                          ) : null}
 
-                            {finding.user_review_status !== "acknowledged" ? (
-                              <Button
-                                type="button"
-                                size="xs"
-                                variant="secondary"
-                                disabled={isBusy}
-                                onClick={() =>
-                                  void handleReviewStatus(
-                                    finding,
-                                    "acknowledged",
-                                  )
-                                }
-                              >
-                                Acknowledge
-                              </Button>
-                            ) : null}
+                          {finding.user_review_status !== "acknowledged" ? (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() =>
+                                void handleReviewStatus(finding, "acknowledged")
+                              }
+                              className="inline-flex h-8 items-center rounded-lg border border-rule-strong bg-card px-3 text-xs font-semibold text-ink ss-transition hover:border-ink disabled:opacity-50"
+                            >
+                              Acknowledge
+                            </button>
+                          ) : null}
 
-                            {finding.user_review_status !== "dismissed" ? (
-                              <Button
-                                type="button"
-                                size="xs"
-                                variant="outline"
-                                disabled={isBusy}
-                                onClick={() =>
-                                  void handleReviewStatus(finding, "dismissed")
-                                }
-                              >
-                                Dismiss
-                              </Button>
-                            ) : null}
+                          {finding.user_review_status !== "dismissed" ? (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() =>
+                                void handleReviewStatus(finding, "dismissed")
+                              }
+                              className="inline-flex h-8 items-center rounded-lg border border-rule bg-card px-3 text-xs font-medium text-ink-muted ss-transition hover:border-rule-strong hover:text-ink disabled:opacity-50"
+                            >
+                              Dismiss
+                            </button>
+                          ) : null}
 
-                            {finding.user_review_status !== "pending" ? (
-                              <Button
-                                type="button"
-                                size="xs"
-                                variant="ghost"
-                                disabled={isBusy}
-                                onClick={() =>
-                                  void handleReviewStatus(finding, "pending")
-                                }
-                              >
-                                Reopen
-                              </Button>
-                            ) : null}
+                          {finding.user_review_status !== "pending" ? (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() =>
+                                void handleReviewStatus(finding, "pending")
+                              }
+                              className="inline-flex h-8 items-center rounded-lg px-2.5 text-xs font-medium text-ink-muted hover:bg-porcelain-recessed hover:text-ink disabled:opacity-50"
+                            >
+                              Reopen
+                            </button>
+                          ) : null}
 
-                            {manualResolveAllowed ? (
-                              <Button
-                                type="button"
-                                size="xs"
-                                variant="outline"
-                                disabled={isBusy}
-                                onClick={() =>
-                                  void handleReviewStatus(
-                                    finding,
-                                    "resolved",
-                                    true,
-                                  )
-                                }
-                              >
-                                Mark Resolved
-                              </Button>
-                            ) : null}
-                          </div>
+                          {manualResolveAllowed ? (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() =>
+                                void handleReviewStatus(
+                                  finding,
+                                  "resolved",
+                                  true,
+                                )
+                              }
+                              className="inline-flex h-8 items-center rounded-lg border border-success-border bg-success-bg px-3 text-xs font-semibold text-success ss-transition hover:bg-card disabled:opacity-50"
+                            >
+                              Mark resolved
+                            </button>
+                          ) : null}
                         </div>
-                      );
-                    })}
-                  </div>
-                </section>
-              );
-            })
-          )}
-        </CardContent>
-      </Card>
+                      </article>
+                    );
+                  })}
+                </div>
+              </section>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Authenticated Short-Lived Signed URL Preview Dialog */}
+      <PorcelainDialog
+        open={Boolean(previewState)}
+        onClose={() => setPreviewState(null)}
+        title={previewState?.title ?? "Document preview"}
+        description={previewState?.filename}
+        footer={
+          previewState?.url ? (
+            <a
+              href={previewState.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-electric px-3 text-xs font-semibold text-white hover:bg-electric-hover"
+            >
+              Open in new tab
+              <ExternalLink className="size-3.5" aria-hidden="true" />
+            </a>
+          ) : undefined
+        }
+      >
+        {previewState?.loading ? (
+          <p className="py-6 text-center text-xs text-ink-muted">
+            Generating short-lived signed preview URL…
+          </p>
+        ) : previewState?.error ? (
+          <ErrorStateBanner
+            title="Preview unavailable"
+            message={previewState.error}
+          />
+        ) : previewState?.url ? (
+          previewState.mimeType.startsWith("image/") ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={previewState.url}
+              alt={previewState.title}
+              className="max-h-[420px] w-full rounded-lg border border-rule bg-porcelain object-contain"
+            />
+          ) : (
+            <iframe
+              src={previewState.url}
+              title={previewState.title}
+              className="h-[420px] w-full rounded-lg border border-rule bg-porcelain"
+            />
+          )
+        ) : null}
+      </PorcelainDialog>
     </div>
   );
 }
