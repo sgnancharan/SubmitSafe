@@ -12,6 +12,9 @@ export type ChecklistStatus =
   | "not_uploaded"
   | "uploaded"
   | "processing"
+  | "possible_match"
+  | "needs_review"
+  | "user_confirmed"
   | "needs_correction"
   | "ready"
   | "unable_to_verify";
@@ -125,6 +128,7 @@ export interface ChecklistSummaryViewModel {
   confirmedMandatoryUploaded: number;
   verifiedDocumentsCount: number;
   totalUploadedDocuments: number;
+  unclassifiedDocumentsCount: number;
   readyConfirmed: number;
   needsActionConfirmed: number;
   missingConfirmed: number;
@@ -257,10 +261,16 @@ function resolveRequirementProvenance(
 
 function deriveItemStatus(params: {
   matchedDocument: WorkspaceDocumentSummary | null;
+  matchKind?: "exact" | "possible" | "needs_review" | "user_confirmed" | "none";
   activeFindings: VerificationFindingDto[];
   hasFreshCompletedRun: boolean;
 }): ChecklistStatus {
-  const { matchedDocument, activeFindings, hasFreshCompletedRun } = params;
+  const {
+    matchedDocument,
+    matchKind = "exact",
+    activeFindings,
+    hasFreshCompletedRun,
+  } = params;
 
   if (!matchedDocument) {
     return "not_uploaded";
@@ -301,6 +311,21 @@ function deriveItemStatus(params: {
     return "needs_correction";
   }
 
+  if (matchKind === "user_confirmed") {
+    return hasFreshCompletedRun &&
+        matchedDocument.processing_status === "extracted"
+      ? "ready"
+      : "user_confirmed";
+  }
+
+  if (matchKind === "possible") {
+    return "possible_match";
+  }
+
+  if (matchKind === "needs_review") {
+    return "needs_review";
+  }
+
   if (
     matchedDocument.processing_status === "extracted" &&
     hasFreshCompletedRun
@@ -309,6 +334,109 @@ function deriveItemStatus(params: {
   }
 
   return "uploaded";
+}
+
+function normalizeMatchText(value: unknown): string {
+  return typeof value === "string"
+    ? value.toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim()
+    : "";
+}
+
+const CLASS_12_RE =
+  /\b(?:class\s*(?:12|xii)|senior\s+school|senior\s+secondary|intermediate|hsc|12th|\+2|marks\s+statement\s+cum\s+certificate)\b/i;
+const CLASS_10_RE =
+  /\b(?:class\s*(?:10|x)|secondary\s+school|ssc|10th|matriculation|matric)\b/i;
+const ACADEMIC_TYPE_RE =
+  /\b(?:marksheet|marks\s+statement|academic\s+transcript|transcript|senior\s+school|class\s*12|hsc|intermediate|provisional|board\s+certificate)\b/i;
+
+function buildDocMatchText(doc: WorkspaceDocumentSummary): string {
+  const fields = doc.latest_extraction?.fields ?? {};
+  // Uses extracted text/metadata and classification ONLY — NEVER filename alone.
+  return [
+    doc.document_type,
+    fields.documentSubtype,
+    fields.documentTitle,
+    fields.examinationOrQualification,
+    fields.issuerName,
+    fields.notes,
+  ]
+    .map(normalizeMatchText)
+    .filter(Boolean)
+    .join(" | ");
+}
+
+/**
+ * Matches an active uploaded document to a checklist requirement using:
+ * 1. Exact `document_type === required_document_type` (excluding `unknown`).
+ * 2. Evidence-based subtype/qualification compatibility (e.g., Class 12 marksheet
+ *    recognizes `Marks Statement Cum Certificate` as `possible_match`, while
+ *    strictly rejecting Class 10 marksheets for Class 12 requirements and never
+ *    auto-verifying generic transcripts).
+ */
+export function matchDocumentForChecklistItem(
+  activeDocs: readonly WorkspaceDocumentSummary[],
+  req: {
+    requiredDocumentType: string;
+    title: string;
+    description?: string;
+  },
+): {
+  doc: WorkspaceDocumentSummary | null;
+  matchKind: "exact" | "possible" | "needs_review" | "none";
+} {
+  const reqTypeNorm = normalizeMatchText(req.requiredDocumentType);
+  const reqText = [req.requiredDocumentType, req.title, req.description ?? ""]
+    .map(normalizeMatchText)
+    .filter(Boolean)
+    .join(" | ");
+
+  // 1. Exact normalized document_type match (never matching `unknown`).
+  if (reqTypeNorm && reqTypeNorm !== "unknown") {
+    const exact = activeDocs.find(
+      (d) => normalizeMatchText(d.document_type) === reqTypeNorm,
+    );
+    if (exact) {
+      return { doc: exact, matchKind: "exact" };
+    }
+  }
+
+  // 2. Evidence-based academic subtype / qualification compatibility (never filename alone).
+  const reqWantsClass12 = CLASS_12_RE.test(reqText);
+  const reqWantsClass10 = CLASS_10_RE.test(reqText);
+  const reqIsAcademic = ACADEMIC_TYPE_RE.test(reqText);
+
+  if (reqIsAcademic) {
+    for (const doc of activeDocs) {
+      const docTypeNorm = normalizeMatchText(doc.document_type);
+      if (docTypeNorm === "unknown") continue;
+
+      const docText = buildDocMatchText(doc);
+      if (!ACADEMIC_TYPE_RE.test(docText)) continue;
+
+      const docIsClass12 = CLASS_12_RE.test(docText);
+      const docIsClass10 = CLASS_10_RE.test(docText);
+
+      // Safety rule: Class 10 MUST NOT satisfy Class 12 (and vice versa).
+      if (reqWantsClass12 && docIsClass10 && !docIsClass12) continue;
+      if (reqWantsClass10 && docIsClass12 && !docIsClass10) continue;
+
+      // Strong evidence match for Class 12 Marks Statement Cum Certificate
+      if (reqWantsClass12 && docIsClass12) {
+        return { doc, matchKind: "possible" };
+      }
+
+      // Generic academic_transcript against a specific certificate needs review/confirmation.
+      if (docTypeNorm === "academic transcript" && reqWantsClass12) {
+        return { doc, matchKind: "needs_review" };
+      }
+
+      if (docTypeNorm === "marksheet" && !reqWantsClass12 && !reqWantsClass10) {
+        return { doc, matchKind: "possible" };
+      }
+    }
+  }
+
+  return { doc: null, matchKind: "none" };
 }
 
 /**
@@ -329,14 +457,12 @@ export function buildChecklistViewModel(params: {
   const hasFreshCompletedRun = Boolean(activeRun);
   const relevantFindings = hasFreshCompletedRun ? params.latestFindings : [];
 
-  const docByType = new Map<string, WorkspaceDocumentSummary>();
-  for (const doc of params.documents) {
-    if (doc.document_type && doc.document_type !== "unknown") {
-      if (!docByType.has(doc.document_type)) {
-        docByType.set(doc.document_type, doc);
-      }
-    }
-  }
+  // Exclude deleting or replaced/inactive documents from active checklist matching.
+  const activeDocs = params.documents.filter(
+    (d) =>
+      (d.processing_status as string) !== "deleting" &&
+      (d as { is_active?: boolean | null }).is_active !== false,
+  );
 
   function findingsFor(
     doc: WorkspaceDocumentSummary | null,
@@ -369,7 +495,14 @@ export function buildChecklistViewModel(params: {
     const provenance: RequirementProvenance =
       rawKind === "legacy_confirmed" ? "user_confirmed" : rawKind;
     const isStarter = rawKind === "starter_unverified";
-    const matchedDocument = docByType.get(tpl.required_document_type) ?? null;
+    const { doc: matchedDocument, matchKind } = matchDocumentForChecklistItem(
+      activeDocs,
+      {
+        requiredDocumentType: tpl.required_document_type,
+        title: tpl.title,
+        description: tpl.description,
+      },
+    );
     const itemFindings = !isStarter
       ? findingsFor(matchedDocument, tpl.id, tpl.code)
       : [];
@@ -403,6 +536,7 @@ export function buildChecklistViewModel(params: {
       status: !isStarter
         ? deriveItemStatus({
             matchedDocument,
+            matchKind,
             activeFindings: itemFindings,
             hasFreshCompletedRun,
           })
@@ -428,8 +562,14 @@ export function buildChecklistViewModel(params: {
     const isConfirmed =
       req.status === "confirmed" &&
       (provenance === "user_confirmed" || provenance === "verified_official");
-    const matchedDocument =
-      docByType.get(req.required_document_type) ?? null;
+    const { doc: matchedDocument, matchKind } = matchDocumentForChecklistItem(
+      activeDocs,
+      {
+        requiredDocumentType: req.required_document_type,
+        title: req.title,
+        description: req.description,
+      },
+    );
     const itemFindings = isConfirmed
       ? findingsFor(matchedDocument, null, req.code)
       : [];
@@ -461,6 +601,7 @@ export function buildChecklistViewModel(params: {
       status: isConfirmed
         ? deriveItemStatus({
             matchedDocument,
+            matchKind,
             activeFindings: itemFindings,
             hasFreshCompletedRun,
           })
@@ -535,7 +676,7 @@ export function buildChecklistViewModel(params: {
     (i) => i.status === "ready",
   ).length;
   const verifiedDocumentsCount = hasFreshCompletedRun
-    ? params.documents.filter((d) => {
+    ? activeDocs.filter((d) => {
         if (d.processing_status !== "extracted") return false;
         const hasBlocking = relevantFindings.some(
           (f) =>
@@ -547,6 +688,11 @@ export function buildChecklistViewModel(params: {
         return !hasBlocking;
       }).length
     : 0;
+  const unclassifiedDocumentsCount = activeDocs.filter(
+    (d) =>
+      d.document_type.trim().toLowerCase() === "unknown" ||
+      d.processing_status === "uploaded",
+  ).length;
   const needsActionConfirmed = confirmedItems.filter(
     (i) => i.status === "needs_correction" || i.status === "unable_to_verify",
   ).length;
@@ -565,7 +711,8 @@ export function buildChecklistViewModel(params: {
     confirmedMandatoryTotal: confirmedMandatory.length,
     confirmedMandatoryUploaded,
     verifiedDocumentsCount,
-    totalUploadedDocuments: params.documents.length,
+    totalUploadedDocuments: activeDocs.length,
+    unclassifiedDocumentsCount,
     readyConfirmed,
     needsActionConfirmed,
     missingConfirmed,

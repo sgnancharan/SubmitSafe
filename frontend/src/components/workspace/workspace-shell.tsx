@@ -134,16 +134,15 @@ export function WorkspaceShell({
           <Link
             href="/dashboard"
             aria-label="SUBMITSAFE dashboard"
-            className="inline-flex items-center gap-1.5"
+            className="inline-flex items-center gap-2"
           >
-            {sidebarCollapsed ? (
-              <BrandMark size="sm" showWordmark={false} />
-            ) : (
+            <BrandMark size="sm" showWordmark={false} />
+            {!sidebarCollapsed ? (
               <span className="text-[19px] font-bold tracking-[-0.04em] text-ink">
                 submitsafe
                 <span className="text-electric">.</span>
               </span>
-            )}
+            ) : null}
           </Link>
           {!sidebarCollapsed ? (
             <button

@@ -866,6 +866,30 @@ export function SmartDocumentChecklist({
         )
       ) : null}
 
+      {/* Unclassified Files Notice (never matches by filename alone) */}
+      {summary.unclassifiedDocumentsCount > 0 && summary.missingConfirmed > 0 ? (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning-border bg-warning-bg/60 px-3.5 py-2.5 text-xs"
+        >
+          <span className="text-ink">
+            <strong>
+              {summary.unclassifiedDocumentsCount} uploaded file
+              {summary.unclassifiedDocumentsCount > 1 ? "s" : ""} pending
+              classification or review.
+            </strong>{" "}
+            Files are matched from classified content, not filename alone.
+          </span>
+          <button
+            type="button"
+            onClick={() => onNavigateTab("documents")}
+            className="font-semibold text-electric hover:underline"
+          >
+            Inspect in Documents →
+          </button>
+        </div>
+      ) : null}
+
       {/* Compact Draft Proposals Callout */}
       {summary.proposedItems.length > 0 ? (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-info-border bg-info-bg px-3.5 py-2.5 text-xs">

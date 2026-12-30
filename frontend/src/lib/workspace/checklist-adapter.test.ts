@@ -338,3 +338,187 @@ describe("resolveNameMismatchComparison", () => {
     assert.equal(cmp?.mismatchedApplicantName, "Aarav Verma");
   });
 });
+
+describe("matchDocumentForChecklistItem & checklist regression cases", () => {
+  const CLASS_12_REQ: ApplicationRequirementInput = {
+    id: "req-class-12",
+    application_id: "app-1",
+    source_document_id: null,
+    code: "marks_statement_cum_certificate",
+    title: "Marks Statement Cum Certificate",
+    description: "Class 12 senior school marks statement cum certificate.",
+    required_document_type: "marks_statement_cum_certificate",
+    validation_rules: {},
+    source_reference: null,
+    status: "confirmed",
+    provenance_status: "user_confirmed",
+    is_mandatory: true,
+    confirmed_at: "2026-12-29T10:00:00Z",
+    created_at: "2026-12-29T10:00:00Z",
+    updated_at: "2026-12-29T10:00:00Z",
+  };
+
+  it("matches a Class 12 marksheet to Marks Statement Cum Certificate as possible_match (never ready)", () => {
+    const class12Doc: WorkspaceDocumentSummary = {
+      ...DOC_READY,
+      id: "doc-c12",
+      original_filename: "12th Marksheet Charan.pdf",
+      document_type: "marksheet",
+      latest_extraction: {
+        ...DOC_READY.latest_extraction!,
+        fields: {
+          documentTitle: "Senior School Certificate Examination",
+          examinationOrQualification: "Class XII",
+          issuerName: "CBSE",
+        },
+      },
+    };
+
+    const vm = buildChecklistViewModel({
+      systemTemplates: [],
+      applicationRequirements: [CLASS_12_REQ],
+      documents: [class12Doc],
+      verificationRuns: [FRESH_RUN],
+      latestFindings: [],
+    });
+
+    assert.equal(vm.confirmedItems[0].matchedDocument?.id, "doc-c12");
+    assert.equal(vm.confirmedItems[0].status, "possible_match");
+    assert.equal(vm.readyConfirmed, 0);
+  });
+
+  it("strictly rejects a Class 10 marksheet for a Class 12 requirement", () => {
+    const class10Doc: WorkspaceDocumentSummary = {
+      ...DOC_READY,
+      id: "doc-c10",
+      original_filename: "10th_marksheet.pdf",
+      document_type: "marksheet",
+      latest_extraction: {
+        ...DOC_READY.latest_extraction!,
+        fields: {
+          documentTitle: "Secondary School Examination",
+          examinationOrQualification: "Class 10 (SSC)",
+        },
+      },
+    };
+
+    const vm = buildChecklistViewModel({
+      systemTemplates: [],
+      applicationRequirements: [CLASS_12_REQ],
+      documents: [class10Doc],
+      verificationRuns: [FRESH_RUN],
+      latestFindings: [],
+    });
+
+    assert.equal(vm.confirmedItems[0].matchedDocument, null);
+    assert.equal(vm.confirmedItems[0].status, "not_uploaded");
+  });
+
+  it("flags a generic academic_transcript as needs_review for a Class 12 requirement", () => {
+    const transcriptDoc: WorkspaceDocumentSummary = {
+      ...DOC_READY,
+      id: "doc-tr",
+      original_filename: "transcript.pdf",
+      document_type: "academic_transcript",
+      latest_extraction: {
+        ...DOC_READY.latest_extraction!,
+        fields: {
+          documentTitle: "Academic Transcript",
+        },
+      },
+    };
+
+    const vm = buildChecklistViewModel({
+      systemTemplates: [],
+      applicationRequirements: [CLASS_12_REQ],
+      documents: [transcriptDoc],
+      verificationRuns: [FRESH_RUN],
+      latestFindings: [],
+    });
+
+    assert.equal(vm.confirmedItems[0].matchedDocument?.id, "doc-tr");
+    assert.equal(vm.confirmedItems[0].status, "needs_review");
+    assert.equal(vm.readyConfirmed, 0);
+  });
+
+  it("excludes deleting and inactive (replaced) documents from active matching and counts", () => {
+    const deletingDoc: WorkspaceDocumentSummary = {
+      ...DOC_READY,
+      id: "doc-del",
+      document_type: "marks_statement_cum_certificate",
+      processing_status: "deleting" as WorkspaceDocumentSummary["processing_status"],
+    };
+    const inactiveDoc = {
+      ...DOC_READY,
+      id: "doc-old",
+      document_type: "marks_statement_cum_certificate",
+      is_active: false,
+    } as WorkspaceDocumentSummary;
+
+    const vm = buildChecklistViewModel({
+      systemTemplates: [],
+      applicationRequirements: [CLASS_12_REQ],
+      documents: [deletingDoc, inactiveDoc],
+      verificationRuns: [FRESH_RUN],
+      latestFindings: [],
+    });
+
+    assert.equal(vm.confirmedItems[0].matchedDocument, null);
+    assert.equal(vm.confirmedItems[0].status, "not_uploaded");
+    assert.equal(vm.totalUploadedDocuments, 0);
+    assert.equal(vm.verifiedDocumentsCount, 0);
+  });
+
+  it("never matches unclassified (unknown) uploads by filename alone and tracks unclassifiedDocumentsCount", () => {
+    const unclassified: WorkspaceDocumentSummary = {
+      ...DOC_READY,
+      id: "doc-unk",
+      original_filename: "12th Marksheet Charan.pdf",
+      document_type: "unknown",
+      processing_status: "uploaded",
+      latest_extraction: null,
+    };
+
+    const vm = buildChecklistViewModel({
+      systemTemplates: [],
+      applicationRequirements: [CLASS_12_REQ],
+      documents: [unclassified],
+      verificationRuns: [],
+      latestFindings: [],
+    });
+
+    assert.equal(vm.confirmedItems[0].matchedDocument, null);
+    assert.equal(vm.confirmedItems[0].status, "not_uploaded");
+    assert.equal(vm.unclassifiedDocumentsCount, 1);
+    assert.equal(vm.totalUploadedDocuments, 1);
+  });
+
+  it("does not double-count checklist items when intentional duplicate PDFs are uploaded", () => {
+    const dup1: WorkspaceDocumentSummary = {
+      ...DOC_READY,
+      id: "doc-d1",
+      original_filename: "12th Marksheet Charan.pdf",
+      document_type: "marks_statement_cum_certificate",
+    };
+    const dup2: WorkspaceDocumentSummary = {
+      ...DOC_READY,
+      id: "doc-d2",
+      original_filename: "12th Marksheet Charan.pdf",
+      document_type: "marks_statement_cum_certificate",
+    };
+
+    const vm = buildChecklistViewModel({
+      systemTemplates: [],
+      applicationRequirements: [CLASS_12_REQ],
+      documents: [dup1, dup2],
+      verificationRuns: [FRESH_RUN],
+      latestFindings: [],
+    });
+
+    assert.equal(vm.totalConfirmed, 1);
+    assert.equal(vm.uploadedConfirmed, 1);
+    assert.equal(vm.confirmedMandatoryTotal, 1);
+    assert.equal(vm.confirmedMandatoryUploaded, 1);
+    assert.equal(vm.totalUploadedDocuments, 2);
+  });
+});

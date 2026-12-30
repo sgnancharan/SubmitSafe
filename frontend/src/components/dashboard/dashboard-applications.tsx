@@ -25,6 +25,8 @@ import * as React from "react";
 import { cn } from "cn";
 import { CreateApplicationFlow } from "@/components/dashboard/create-application-flow";
 import { SignOutButton } from "@/components/dashboard/sign-out-button";
+import { ResearchWorkspacePanel } from "@/components/research/research-workspace-panel";
+import type { CreateApplicationFromResearchContext } from "@/lib/research/readiness";
 import {
   BrandMark,
   EmptyStatePanel,
@@ -122,6 +124,8 @@ export function DashboardApplications({
   }, [mobileNavOpen]);
 
   const [createOpen, setCreateOpen] = React.useState(false);
+  const [pendingResearchContext, setPendingResearchContext] =
+    React.useState<CreateApplicationFromResearchContext | null>(null);
   const [searchQuery, setSearchQuery] = React.useState("");
   const [statusFilter, setStatusFilter] =
     React.useState<EffectiveFilterKey>("all");
@@ -254,10 +258,22 @@ export function DashboardApplications({
     return sorted;
   }, [classifiedEntries, searchQuery, statusFilter, sortBy]);
 
-  function handleCreated(created: ApplicationSummary) {
+  function handleCreated(
+    created: ApplicationSummary,
+    meta?: { fromResearch?: boolean; importedCount?: number },
+  ) {
     setApplications((prev) => [created, ...prev]);
     setCreateOpen(false);
-    router.push(`/dashboard/applications/${created.id}`);
+    setPendingResearchContext(null);
+    if (meta?.fromResearch) {
+      const qs = new URLSearchParams({ tab: "requirements" });
+      if (typeof meta.importedCount === "number") {
+        qs.set("imported", String(meta.importedCount));
+      }
+      router.push(`/dashboard/applications/${created.id}?${qs.toString()}`);
+    } else {
+      router.push(`/dashboard/applications/${created.id}`);
+    }
     router.refresh();
   }
 
@@ -366,28 +382,32 @@ export function DashboardApplications({
   function renderDashboardView() {
     return (
       <div className="flex flex-col gap-6">
-        {/* Personalized Header (matches Dashboard Reference) */}
-        <section className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        {/* Prominent AI Research, Intake Chatbot & Document Acquisition Starting Experience */}
+        <ResearchWorkspacePanel
+          applications={applications.map((a) => ({ id: a.id, title: a.title }))}
+          onCreateApplicationClick={(ctx) => {
+            setPendingResearchContext(ctx ?? null);
+            setCreateOpen(true);
+          }}
+        />
+
+        {/* Existing Applications Overview Header */}
+        <section className="flex flex-col gap-3 border-t border-rule pt-6 sm:flex-row sm:items-end sm:justify-between">
           <div className="space-y-1">
-            <h1 className="text-[28px] font-bold leading-tight tracking-[-0.03em] text-ink sm:text-[34px]">
+            <h2 className="text-xl font-bold leading-tight tracking-[-0.02em] text-ink sm:text-2xl">
               {firstName ? (
                 <>
-                  Welcome back,{" "}
-                  <span className="font-serif text-[1.12em] font-normal italic text-electric">
+                  Your applications,{" "}
+                  <span className="font-serif text-[1.08em] font-normal italic text-electric">
                     {firstName}
                   </span>
                 </>
               ) : (
-                <>
-                  Welcome{" "}
-                  <span className="font-serif text-[1.12em] font-normal italic text-electric">
-                    back
-                  </span>
-                </>
+                <>Your applications</>
               )}
-            </h1>
+            </h2>
             <p className="text-sm text-ink-muted">
-              Here&apos;s where your applications stand.
+              Track uploaded documents, verification runs, and readiness checks.
             </p>
           </div>
           {applications.length > 0 ? (
@@ -901,15 +921,14 @@ export function DashboardApplications({
           <Link
             href="/dashboard"
             aria-label="SUBMITSAFE dashboard"
-            className="inline-flex items-center gap-1.5"
+            className="inline-flex items-center gap-2"
           >
-            {sidebarCollapsed ? (
-              <BrandMark size="sm" showWordmark={false} />
-            ) : (
+            <BrandMark size="sm" showWordmark={false} />
+            {!sidebarCollapsed ? (
               <span className="text-[19px] font-bold tracking-[-0.04em] text-ink">
                 submitsafe<span className="text-electric">.</span>
               </span>
-            )}
+            ) : null}
           </Link>
           {!sidebarCollapsed ? (
             <button
@@ -1096,9 +1115,13 @@ export function DashboardApplications({
       {/* Guided 3-Step Application Creation Dialog */}
       <CreateApplicationFlow
         open={createOpen}
-        onClose={() => setCreateOpen(false)}
+        onClose={() => {
+          setCreateOpen(false);
+          setPendingResearchContext(null);
+        }}
         applicationTypes={applicationTypes}
         starterTemplates={starterTemplates}
+        researchContext={pendingResearchContext}
         onCreated={handleCreated}
       />
     </div>

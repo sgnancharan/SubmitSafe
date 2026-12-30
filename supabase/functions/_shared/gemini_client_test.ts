@@ -422,3 +422,41 @@ Deno.test("BH-04: deleteGeminiFile enforces bounded AbortController timeout", as
     "Expected typed timeout error from deleteGeminiFile",
   );
 });
+
+Deno.test("generateStructuredJson skips thinking parts and parses final JSON text", async () => {
+  const result = await generateStructuredJson<{ ok: boolean }>(
+    {
+      systemInstruction: "Return JSON",
+      prompt: "Ping",
+      responseSchema: { type: "OBJECT", properties: { ok: { type: "BOOLEAN" } } },
+    },
+    {
+      apiKey: "fake-key",
+      model: "gemini-3.5-flash-lite",
+      fetchFn: () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    parts: [
+                      { thought: true, text: "thinking..." },
+                      { text: '{"ok":true}', thoughtSignature: "sig" },
+                    ],
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        ),
+    },
+  );
+
+  assert(result.data.ok === true, "Expected JSON part after thinking part");
+  assert(
+    result.model === "gemini-3.5-flash-lite",
+    "Expected configured model name returned",
+  );
+});

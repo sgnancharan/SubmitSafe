@@ -97,3 +97,49 @@ export function computeDeterministicReadinessScore(
     components,
   };
 }
+
+export interface UnifiedReadinessScoreSummary {
+  automatedScore: ReadinessScoreBreakdown;
+  userConfirmedMatchCount: number;
+  automatedVerifiedMatchCount: number;
+  classifiedOnlyCount: number;
+  uploadedOnlyCount: number;
+  probableMatchCount: number;
+  conflictingCount: number;
+  /**
+   * User confirmations never inflate automated validity/consistency scores
+   * or claim official legal authentication.
+   */
+  note: string;
+}
+
+/**
+ * Single source of truth combining deterministic 40/30/30 scoring with honest
+ * requirement-document match states.
+ */
+export function computeUnifiedScoreSummary(params: {
+  metrics: VerificationRuleSummary;
+  userConfirmedMatchCount: number;
+  automatedVerifiedMatchCount: number;
+  classifiedOnlyCount: number;
+  uploadedOnlyCount: number;
+  probableMatchCount: number;
+  conflictingCount: number;
+}): UnifiedReadinessScoreSummary {
+  const automatedScore = computeDeterministicReadinessScore(params.metrics);
+  return {
+    automatedScore,
+    userConfirmedMatchCount: Math.max(0, params.userConfirmedMatchCount),
+    automatedVerifiedMatchCount: Math.max(
+      0,
+      params.automatedVerifiedMatchCount,
+    ),
+    classifiedOnlyCount: Math.max(0, params.classifiedOnlyCount),
+    uploadedOnlyCount: Math.max(0, params.uploadedOnlyCount),
+    probableMatchCount: Math.max(0, params.probableMatchCount),
+    conflictingCount: Math.max(0, params.conflictingCount),
+    note: params.userConfirmedMatchCount > 0
+      ? "User-confirmed matches are tracked separately from automated verification and do not represent official government authentication."
+      : "Score reflects deterministic automated checks only (40 completeness / 30 validity / 30 consistency).",
+  };
+}

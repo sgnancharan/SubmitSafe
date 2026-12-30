@@ -19,7 +19,7 @@ import {
 import Link from "next/link";
 import * as React from "react";
 import { cn } from "cn";
-import { StatusPill } from "@/components/design-system";
+import { BrandMark, StatusPill } from "@/components/design-system";
 
 interface DemoIssue {
   id: "name" | "photo" | "blur";
@@ -189,9 +189,12 @@ export function SignatureLanding() {
           <Link
             href="/"
             aria-label="SUBMITSAFE home"
-            className="text-[20px] font-bold tracking-[-0.04em] text-ink"
+            className="inline-flex items-center gap-2 text-[20px] font-bold tracking-[-0.04em] text-ink"
           >
-            submitsafe<span className="text-electric">.</span>
+            <BrandMark size="sm" showWordmark={false} />
+            <span>
+              submitsafe<span className="text-electric">.</span>
+            </span>
           </Link>
 
           <nav

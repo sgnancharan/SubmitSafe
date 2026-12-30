@@ -1,7 +1,9 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
+import { connection } from "next/server";
 import { Suspense } from "react";
+import { BrandMark } from "@/components/design-system";
 import { Button } from "@/components/ui/button";
 import { ApplicationWorkspace } from "@/components/workspace/application-workspace";
 import { getVerifiedUser } from "@/lib/supabase/server";
@@ -21,6 +23,9 @@ async function WorkspaceContent({
 }: {
   paramsPromise: Promise<{ id: string }>;
 }) {
+  // Opt this authenticated dynamic Suspense boundary into request-time rendering
+  // so @supabase/auth-js Date.now() token-expiry checks do not fail Cache Components prerendering.
+  await connection();
   const { id } = await paramsPromise;
 
   const user = await getVerifiedUser();
@@ -75,8 +80,9 @@ export default function ApplicationWorkspacePage({
     <main className="flex flex-1 flex-col">
       <Suspense
         fallback={
-          <div className="mx-auto flex w-full max-w-5xl flex-1 items-center justify-center px-6 py-16 text-sm text-muted-foreground">
-            Loading application workspace...
+          <div className="mx-auto flex w-full max-w-5xl flex-1 flex-col items-center justify-center gap-3 px-6 py-16 text-sm text-muted-foreground">
+            <BrandMark size="md" showWordmark />
+            <span>Loading application workspace...</span>
           </div>
         }
       >

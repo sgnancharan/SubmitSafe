@@ -32,7 +32,7 @@ GEMINI_MODEL=gemini-3.5-flash-lite
 
 - **Base URL**: `${NEXT_PUBLIC_SUPABASE_URL}/functions/v1`
 - **Public CORS (`*`)**: `GET /health` only.
-- **Authenticated CORS**: Reflects only origins listed in `ALLOWED_ORIGINS` (defaults to `http://localhost:3000`, `http://127.0.0.1:3000` when unset). Add the production Vercel origin before deploying the frontend.
+- **Authenticated CORS**: Reflects only origins listed in `ALLOWED_ORIGINS` (defaults to `https://submitsafe.coded.in.net`, `https://submitsafe-sgnancharans-projects.vercel.app`, `http://localhost:3000`, `http://127.0.0.1:3000` when unset). Always keep the exact production custom domain and Vercel alias in `ALLOWED_ORIGINS`.
 - **Allowed Headers**: `authorization, x-client-info, apikey, content-type`
 - **Allowed Methods**: `GET, POST, PUT, PATCH, DELETE, OPTIONS`
 

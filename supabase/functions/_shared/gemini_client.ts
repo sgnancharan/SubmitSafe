@@ -555,11 +555,19 @@ export async function generateStructuredJson<T>(
 
   const rawResult = (await response.json()) as {
     candidates?: Array<{
-      content?: { parts?: Array<{ text?: string }> };
+      content?: {
+        parts?: Array<{ text?: string; thought?: boolean }>;
+      };
     }>;
   };
 
-  const jsonText = rawResult.candidates?.[0]?.content?.parts?.[0]?.text;
+  const responseParts = rawResult.candidates?.[0]?.content?.parts ?? [];
+  const jsonText = responseParts.find((p) =>
+    typeof p.text === "string" && p.text.trim().length > 0 && !p.thought
+  )?.text ??
+    responseParts.find((p) =>
+      typeof p.text === "string" && p.text.trim().length > 0
+    )?.text;
   if (!jsonText) {
     throw new GeminiRequestError(
       "http",

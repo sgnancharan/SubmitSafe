@@ -1,4 +1,6 @@
-const DEFAULT_LOCAL_ORIGINS = [
+const DEFAULT_ALLOWED_ORIGINS = [
+  "https://submitsafe.coded.in.net",
+  "https://submitsafe-sgnancharans-projects.vercel.app",
   "http://localhost:3000",
   "http://127.0.0.1:3000",
 ];
@@ -37,7 +39,7 @@ function normalizeOrigin(raw: string): string | null {
 export function getAllowedOrigins(): string[] {
   const raw = Deno.env.get("ALLOWED_ORIGINS");
   if (!raw || raw.trim().length === 0) {
-    return DEFAULT_LOCAL_ORIGINS;
+    return DEFAULT_ALLOWED_ORIGINS;
   }
 
   return raw

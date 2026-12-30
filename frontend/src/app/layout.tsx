@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import {
   IBM_Plex_Mono,
   Instrument_Serif,
@@ -28,10 +28,15 @@ const ibmPlexMono = IBM_Plex_Mono({
   display: "swap",
 });
 
+export const viewport: Viewport = {
+  themeColor: "#0B1220",
+};
+
 export const metadata: Metadata = {
   title: "SUBMITSAFE — Application Document Readiness Platform",
   description:
     "Submit with confidence. Verify student application packets before submission — catching missing documents, inconsistent details, expired certificates, and invalid formats.",
+  applicationName: "SUBMITSAFE",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

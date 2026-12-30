@@ -15,7 +15,11 @@ import {
   processOwnedDocument,
   StaleExtractionLockError,
 } from "./extraction_pipeline.ts";
-import { computeDeterministicReadinessScore } from "./scoring.ts";
+import {
+  computeDeterministicReadinessScore,
+  computeUnifiedScoreSummary,
+  type UnifiedReadinessScoreSummary,
+} from "./scoring.ts";
 import { assertOwnedApplication } from "./service_client.ts";
 import {
   type AuthoritativeRequirement,
@@ -64,6 +68,7 @@ export interface AnalysisExecutionResult {
   status: "completed";
   overallReadiness: string;
   readinessScore: ReadinessScoreBreakdown;
+  unifiedReadiness?: UnifiedReadinessScoreSummary;
   summary: string;
   disclaimer: string;
   findings: Array<Record<string, unknown>>;
@@ -220,28 +225,53 @@ export async function runApplicationAnalysis(
       );
     }
 
-    // 2. Load owned documents for this application
-    const { data: docRows, error: docsErr } = await authContext.supabase
+    // 2. Load active owned documents for this application.
+    // Gracefully fall back if migration 202612310014 (`is_active`) is not yet applied remotely.
+    let docRows: unknown[] | null = null;
+    let docsErr: { message?: string; code?: string } | null = null;
+
+    const withActiveRes = await authContext.supabase
       .from("documents")
       .select(
-        "id, document_type, processing_status, uploaded_at, mime_type, file_size, storage_path, processing_started_at",
+        "id, document_type, processing_status, uploaded_at, mime_type, file_size, storage_path, processing_started_at, is_active",
       )
       .eq("application_id", app.id)
       .eq("user_id", authContext.userId)
       .order("uploaded_at", { ascending: true });
 
+    if (
+      withActiveRes.error &&
+      (withActiveRes.error.code === "42703" ||
+        /is_active.*does not exist/i.test(withActiveRes.error.message ?? ""))
+    ) {
+      const baseRes = await authContext.supabase
+        .from("documents")
+        .select(
+          "id, document_type, processing_status, uploaded_at, mime_type, file_size, storage_path, processing_started_at",
+        )
+        .eq("application_id", app.id)
+        .eq("user_id", authContext.userId)
+        .order("uploaded_at", { ascending: true });
+      docRows = baseRes.data;
+      docsErr = baseRes.error;
+    } else {
+      docRows = withActiveRes.data;
+      docsErr = withActiveRes.error;
+    }
+
     if (docsErr) {
       throw new Error("Unable to load application documents.");
     }
 
-    const allDocs = (docRows ?? []) as Array<{
+    const allDocs = ((docRows ?? []) as Array<{
       id: string;
       document_type: string;
       mime_type?: string;
       processing_status: string;
       uploaded_at: string;
       processing_started_at?: string | null;
-    }>;
+      is_active?: boolean | null;
+    }>).filter((doc) => doc.is_active !== false);
 
     if (options.documentIds !== undefined) {
       if (options.documentIds.length === 0) {
@@ -493,6 +523,24 @@ export async function runApplicationAnalysis(
     const readinessScore = computeDeterministicReadinessScore(
       evaluation.metrics,
     );
+    const classifiedOnlyCount = verifiableDocs.filter((d) =>
+      d.documentType !== "unknown" && d.extractionStatus !== "succeeded"
+    ).length;
+    const uploadedOnlyCount = verifiableDocs.filter((d) =>
+      d.documentType === "unknown" && d.extractionStatus !== "succeeded"
+    ).length;
+    const unifiedReadiness = computeUnifiedScoreSummary({
+      metrics: evaluation.metrics,
+      userConfirmedMatchCount: 0,
+      automatedVerifiedMatchCount: evaluation.metrics.satisfiedRequirements,
+      classifiedOnlyCount,
+      uploadedOnlyCount,
+      probableMatchCount: 0,
+      conflictingCount: evaluation.findings.filter((f) =>
+        f.findingType === "name_mismatch" ||
+        f.findingType === "date_inconsistency"
+      ).length,
+    });
 
     const summary =
       `Score ${readinessScore.total}/100 (${evaluation.overallReadiness}): ` +
@@ -529,6 +577,7 @@ export async function runApplicationAnalysis(
       status: "completed",
       overallReadiness: evaluation.overallReadiness,
       readinessScore,
+      unifiedReadiness,
       summary,
       disclaimer:
         "Informational readiness check only; SUBMITSAFE does not guarantee official acceptance or legal validity.",
