@@ -1,0 +1,75 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { notFound, redirect } from "next/navigation";
+import { Suspense } from "react";
+import { Button } from "@/components/ui/button";
+import { ApplicationWorkspace } from "@/components/workspace/application-workspace";
+import { getVerifiedUser } from "@/lib/supabase/server";
+import { loadApplicationWorkspaceData } from "@/lib/workspace/server-queries";
+
+export const metadata: Metadata = {
+  title: "Application Workspace — SUBMITSAFE",
+  description:
+    "Upload documents, confirm checklist requirements, and review readiness.",
+};
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+async function WorkspaceContent({
+  paramsPromise,
+}: {
+  paramsPromise: Promise<{ id: string }>;
+}) {
+  const { id } = await paramsPromise;
+
+  const user = await getVerifiedUser();
+  if (!user) {
+    redirect(`/login?next=${encodeURIComponent(`/dashboard/applications/${id}`)}`);
+  }
+
+  if (!UUID_REGEX.test(id)) {
+    notFound();
+  }
+
+  const data = await loadApplicationWorkspaceData(user.id, id);
+  if (!data) {
+    return (
+      <div className="mx-auto flex w-full max-w-2xl flex-1 flex-col items-center justify-center gap-4 px-6 py-16 text-center">
+        <h1 className="text-xl font-semibold">Application not found</h1>
+        <p className="text-sm text-muted-foreground">
+          This application does not exist or belongs to another account.
+        </p>
+        <Button
+          nativeButton={false}
+          render={<Link href="/dashboard" />}
+          variant="secondary"
+        >
+          Return to Dashboard
+        </Button>
+      </div>
+    );
+  }
+
+  return <ApplicationWorkspace data={data} />;
+}
+
+export default function ApplicationWorkspacePage({
+  params,
+}: {
+  params: Promise<{ id: string }>;
+}) {
+  return (
+    <main className="flex flex-1 flex-col">
+      <Suspense
+        fallback={
+          <div className="mx-auto flex w-full max-w-5xl flex-1 items-center justify-center px-6 py-16 text-sm text-muted-foreground">
+            Loading application workspace...
+          </div>
+        }
+      >
+        <WorkspaceContent paramsPromise={params} />
+      </Suspense>
+    </main>
+  );
+}

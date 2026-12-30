@@ -1,0 +1,404 @@
+openapi: 3.1.0
+info:
+  title: SUBMITSAFE Edge Functions API
+  version: 0.2.0
+  description: >
+    API contract for SUBMITSAFE Supabase Edge Functions.
+    All backend endpoints run on Supabase Edge Functions (Deno + TypeScript).
+servers:
+  - url: https://{projectRef}.supabase.co
+    description: Hosted Supabase Project
+    variables:
+      projectRef:
+        default: your-project-ref
+paths:
+  /functions/v1/health:
+    get:
+      summary: Edge Runtime health check
+      operationId: getHealth
+      responses:
+        "200":
+          description: Edge Function runtime is healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthCheckResponse"
+  /functions/v1/templates:
+    get:
+      summary: List system templates and user application requirements
+      operationId: getTemplates
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: applicationId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Templates and application requirements
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+  /functions/v1/templates/confirm:
+    post:
+      summary: Confirm or reject proposed application requirements
+      operationId: confirmTemplates
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [applicationId, requirements]
+              properties:
+                applicationId:
+                  type: string
+                  format: uuid
+                requirements:
+                  type: array
+                  items:
+                    type: object
+                    required: [id, status]
+                    properties:
+                      id:
+                        type: string
+                        format: uuid
+                      title:
+                        type: string
+                      description:
+                        type: string
+                      requiredDocumentType:
+                        type: string
+                      validationRules:
+                        type: object
+                      status:
+                        type: string
+                        enum: [confirmed, rejected]
+      responses:
+        "200":
+          description: Confirmed requirement rows
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+  /functions/v1/requirements/extract:
+    post:
+      summary: Extract proposed requirements from untrusted guideline input
+      operationId: extractRequirements
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [applicationId, sourceType]
+              properties:
+                applicationId:
+                  type: string
+                  format: uuid
+                sourceType:
+                  type: string
+                  enum: [text, document]
+                guidelineText:
+                  type: string
+                documentId:
+                  type: string
+                  format: uuid
+      responses:
+        "200":
+          description: Proposed requirements saved with requiresUserConfirmation=true
+  /functions/v1/documents/classify:
+    post:
+      summary: Classify uploaded document and check legibility
+      operationId: classifyDocument
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DocumentIdRequest"
+      responses:
+        "200":
+          description: Document classification and quality report
+  /functions/v1/documents/extract:
+    post:
+      summary: Classify and extract structured document fields
+      operationId: extractDocument
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DocumentIdRequest"
+      responses:
+        "200":
+          description: Extraction persisted to extraction_results
+        "409":
+          description: Extraction already in progress
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+  /functions/v1/documents/replace:
+    post:
+      summary: Replace an existing document with a newly uploaded document ID
+      operationId: replaceDocument
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [oldDocumentId, newDocumentId]
+              properties:
+                oldDocumentId:
+                  type: string
+                  format: uuid
+                newDocumentId:
+                  type: string
+                  format: uuid
+      responses:
+        "200":
+          description: Old document cleaned up and verification runs invalidated
+        "503":
+          description: Storage cleanup failed; old DB record preserved for retry
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+  /functions/v1/documents/{documentId}:
+    delete:
+      summary: Delete a document and invalidate verification runs
+      operationId: deleteDocument
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: documentId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Storage object and database record deleted
+        "503":
+          description: Storage cleanup failed; DB record preserved for retry
+  /functions/v1/analyze:
+    post:
+      summary: Run application readiness verification and deterministic scoring
+      operationId: analyzeApplication
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [applicationId]
+              properties:
+                applicationId:
+                  type: string
+                  format: uuid
+                documentIds:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+                forceReextract:
+                  type: boolean
+      responses:
+        "200":
+          description: Verification run and findings persisted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnalyzeApplicationResponse"
+        "422":
+          description: Unconfirmed or missing requirements
+  /functions/v1/revalidate:
+    post:
+      summary: Revalidate application preserving historical runs
+      operationId: revalidateApplication
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [applicationId]
+              properties:
+                applicationId:
+                  type: string
+                  format: uuid
+                invalidationReason:
+                  type: string
+                  enum: [document_replaced, template_updated, manual]
+      responses:
+        "200":
+          description: Previous runs marked stale and new verification run persisted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnalyzeApplicationResponse"
+  /functions/v1/findings/review:
+    patch:
+      summary: Update finding user_review_status in Smart Fix Center
+      operationId: reviewFinding
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [findingId, userReviewStatus]
+              properties:
+                findingId:
+                  type: string
+                  format: uuid
+                userReviewStatus:
+                  type: string
+                  enum: [pending, acknowledged, resolved, dismissed]
+                confirmManualResolution:
+                  type: boolean
+      responses:
+        "200":
+          description: Updated finding review status
+        "422":
+          description: Revalidation or manual confirmation required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    DocumentIdRequest:
+      type: object
+      additionalProperties: false
+      required: [documentId]
+      properties:
+        documentId:
+          type: string
+          format: uuid
+    AnalyzeApplicationResponse:
+      type: object
+      required:
+        - verificationRunId
+        - applicationId
+        - status
+        - overallReadiness
+        - readinessScore
+        - summary
+        - disclaimer
+        - findings
+        - documentStatuses
+        - reusedExtractions
+        - reprocessedDocuments
+        - invalidatedRunCount
+      properties:
+        verificationRunId:
+          type: string
+          format: uuid
+        applicationId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [completed]
+        overallReadiness:
+          type: string
+          enum: [pending, ready, needs_attention, incomplete, not_ready]
+        readinessScore:
+          type: object
+        summary:
+          type: string
+        disclaimer:
+          type: string
+        findings:
+          type: array
+          items:
+            type: object
+        documentStatuses:
+          type: array
+          items:
+            type: object
+        reusedExtractions:
+          type: integer
+        reprocessedDocuments:
+          type: integer
+        invalidatedRunCount:
+          type: integer
+    HealthCheckResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+        - service
+        - function
+        - version
+        - timestamp
+      properties:
+        status:
+          type: string
+          enum: ["ok"]
+        service:
+          type: string
+          enum: ["submitsafe-edge"]
+        function:
+          type: string
+          enum: ["health"]
+        version:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+    ApiErrorResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - error
+        - timestamp
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required:
+            - code
+            - message
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            details: {}
+        timestamp:
+          type: string
+          format: date-time

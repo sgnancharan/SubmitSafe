@@ -1,0 +1,27 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "incremental": false,
+    "outDir": ".next/test-dist",
+    "rootDir": "src",
+    "module": "commonjs",
+    "moduleResolution": "node"
+  },
+  "include": [
+    "src/app/auth/callback/handler.ts",
+    "src/app/auth/callback/handler.test.ts",
+    "src/lib/api/edge-client.ts",
+    "src/lib/api/edge-client.test.ts",
+    "src/lib/supabase/env.ts",
+    "src/lib/supabase/auth-helpers.ts",
+    "src/lib/supabase/auth.test.ts",
+    "src/lib/supabase/route-guard.ts",
+    "src/lib/supabase/route-guard.test.ts",
+    "src/lib/workspace/document-helpers.ts",
+    "src/lib/workspace/document-helpers.test.ts",
+    "src/lib/workspace/findings-helpers.ts",
+    "src/lib/workspace/findings-helpers.test.ts",
+    "src/lib/workspace/migration-security.test.ts"
+  ]
+}
