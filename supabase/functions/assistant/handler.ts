@@ -1,14 +1,22 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { type AuthResult, requireAuthenticatedUser } from "../_shared/auth.ts";
 import { handleCorsPreflight } from "../_shared/cors.ts";
 import {
   type GeminiClientDeps,
   generateStructuredJson,
 } from "../_shared/gemini_client.ts";
+import {
+  enforceGeminiRateLimit,
+  type RateLimitEnforceFn,
+} from "../_shared/rate_limit.ts";
 import { errorResponse, jsonResponse } from "../_shared/response.ts";
+import { createServiceRoleClient } from "../_shared/service_client.ts";
 import { isValidUuid, parseJsonBody } from "../_shared/validation.ts";
 
 export interface AssistantHandlerDeps {
   authenticateFn?: (req: Request) => Promise<AuthResult>;
+  serviceClientFactory?: () => SupabaseClient;
+  rateLimitFn?: RateLimitEnforceFn;
   gemini?: GeminiClientDeps;
 }
 
@@ -322,6 +330,28 @@ export async function handleAssistantRequest(
       "Application not found or access denied.",
       404,
     );
+  }
+
+  let serviceClient: SupabaseClient;
+  try {
+    serviceClient = (deps.serviceClientFactory ?? createServiceRoleClient)();
+  } catch {
+    return errorResponse(
+      req,
+      "SERVER_MISCONFIGURED",
+      "Server runtime configuration is incomplete.",
+      500,
+    );
+  }
+
+  const rateLimited = await (deps.rateLimitFn ?? enforceGeminiRateLimit)(
+    req,
+    serviceClient,
+    authResult.context.userId,
+    "gemini_assistant",
+  );
+  if (rateLimited) {
+    return rateLimited;
   }
 
   const ownedApp = appRow as {

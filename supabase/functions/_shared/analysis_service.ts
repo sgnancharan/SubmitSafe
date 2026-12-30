@@ -23,6 +23,28 @@ import {
   type VerifiableDocument,
 } from "./verification_rules.ts";
 
+export const DEFAULT_ANALYSIS_EXECUTION_BUDGET_MS = 95_000;
+export const DEFAULT_MIN_EXTRACTION_BUDGET_MS = 35_000;
+export const DEFAULT_MAX_EXTRACTIONS_PER_RUN = 2;
+
+export interface AnalysisContinuationDetails {
+  applicationId: string;
+  processedCount: number;
+  reusedCount: number;
+  remainingDocumentIds: string[];
+  totalDocuments: number;
+}
+
+export class AnalysisContinuationRequiredError extends Error {
+  readonly details: AnalysisContinuationDetails;
+
+  constructor(details: AnalysisContinuationDetails) {
+    super("ANALYSIS_CONTINUATION_REQUIRED");
+    this.name = "AnalysisContinuationRequiredError";
+    this.details = details;
+  }
+}
+
 export interface AnalysisExecutionOptions {
   applicationId: string;
   documentIds?: string[];
@@ -30,6 +52,10 @@ export interface AnalysisExecutionOptions {
   invalidatePreviousRuns?: boolean;
   todayIso?: string;
   lockLeaseSeconds?: number;
+  executionBudgetMs?: number;
+  minExtractionBudgetMs?: number;
+  maxExtractionsPerRun?: number;
+  nowMs?: () => number;
 }
 
 export interface AnalysisExecutionResult {
@@ -269,8 +295,11 @@ export async function runApplicationAnalysis(
     }
 
     // Fail fast before running extractions or persisting any verification run if
-    // any unextracted document has an active (non-stale) processing lock.
+    // any document is pending deletion or has an active (non-stale) processing lock.
     for (const doc of scopedDocs) {
+      if (doc.processing_status === "deleting") {
+        throw new Error("DOCUMENT_DELETING");
+      }
       const existing = latestExtractionByDoc.get(doc.id);
       const hasValidExisting = !options.forceReextract &&
         existing?.extraction_status === "succeeded" &&
@@ -280,13 +309,25 @@ export async function runApplicationAnalysis(
       }
     }
 
-    // 4. Process only missing, failed, or force-reextracted documents
+    // 4. Process only missing, failed, or force-reextracted documents within
+    // the bounded Edge Function execution budget. Partial progress is saved per
+    // document; `persistFencedVerificationRun` only runs once ALL docs finish.
+    const nowMs = options.nowMs ?? (() => Date.now());
+    const startMs = nowMs();
+    const executionBudgetMs = options.executionBudgetMs ??
+      DEFAULT_ANALYSIS_EXECUTION_BUDGET_MS;
+    const minExtractionBudgetMs = options.minExtractionBudgetMs ??
+      DEFAULT_MIN_EXTRACTION_BUDGET_MS;
+    const maxExtractionsPerRun = options.maxExtractionsPerRun ??
+      DEFAULT_MAX_EXTRACTIONS_PER_RUN;
+
     let reusedExtractions = 0;
     let reprocessedDocuments = 0;
     const verifiableDocs: VerifiableDocument[] = [];
     const documentStatuses: AnalysisExecutionResult["documentStatuses"] = [];
 
-    for (const doc of scopedDocs) {
+    for (let idx = 0; idx < scopedDocs.length; idx++) {
+      const doc = scopedDocs[idx];
       const existing = latestExtractionByDoc.get(doc.id);
       const hasValidExisting = !options.forceReextract &&
         existing?.extraction_status === "succeeded" &&
@@ -328,6 +369,35 @@ export async function runApplicationAnalysis(
         continue;
       }
 
+      // Check execution budget & per-run extraction cap BEFORE starting another
+      // Gemini extraction so we never risk blowing the gateway timeout.
+      const remainingMs = executionBudgetMs - (nowMs() - startMs);
+      if (
+        reprocessedDocuments >= maxExtractionsPerRun ||
+        remainingMs < minExtractionBudgetMs
+      ) {
+        const remainingDocumentIds = scopedDocs
+          .slice(idx)
+          .filter((d) => {
+            const ex = latestExtractionByDoc.get(d.id);
+            const alreadyDone = !options.forceReextract &&
+              ex?.extraction_status === "succeeded" &&
+              d.processing_status === "extracted";
+            return !alreadyDone;
+          })
+          .map((d) => d.id);
+
+        if (remainingDocumentIds.length > 0) {
+          throw new AnalysisContinuationRequiredError({
+            applicationId: app.id,
+            processedCount: reprocessedDocuments,
+            reusedCount: reusedExtractions,
+            remainingDocumentIds,
+            totalDocuments: scopedDocs.length,
+          });
+        }
+      }
+
       // Run extraction for unextracted/stale/failed documents after confirming
       // this worker still owns the application analysis lock.
       try {
@@ -340,13 +410,28 @@ export async function runApplicationAnalysis(
           throw new StaleAnalysisLockError();
         }
 
+        const boundedGenerateMs = Math.max(
+          5_000,
+          Math.min(
+            deps.gemini?.generateTimeoutMs ?? 50_000,
+            remainingMs - 5_000,
+          ),
+        );
+        const boundedDeps: PipelineDeps = {
+          ...deps,
+          gemini: {
+            ...deps.gemini,
+            generateTimeoutMs: boundedGenerateMs,
+          },
+        };
+
         reprocessedDocuments++;
         const processed = await processOwnedDocument(
           authContext,
           doc.id,
           { persistExtractionResult: true },
           serviceClient,
-          deps,
+          boundedDeps,
         );
         verifiableDocs.push({
           id: doc.id,
@@ -371,6 +456,7 @@ export async function runApplicationAnalysis(
           err instanceof StaleExtractionLockError ||
           (err instanceof Error &&
             (err.message === "EXTRACTION_IN_PROGRESS" ||
+              err.message === "DOCUMENT_DELETING" ||
               err.message === "STALE_ANALYSIS_LOCK" ||
               err.message === "STALE_EXTRACTION_LOCK"))
         ) {

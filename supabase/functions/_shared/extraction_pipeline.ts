@@ -16,6 +16,7 @@ import {
   INLINE_FALLBACK_MAX_BYTES,
   MAX_EDGE_PROCESSABLE_BYTES,
   openStorageStream,
+  verifyMagicBytesStream,
 } from "./storage.ts";
 import {
   isAllowedDocumentMimeType,
@@ -218,11 +219,15 @@ async function analyzeOwnedDocumentWithGemini<T>(
       doc.mime_type,
       fetchFn,
     );
+    const verifiedStream = await verifyMagicBytesStream(
+      storageStream.stream,
+      doc.mime_type,
+    );
 
     try {
       uploadedFile = await uploadFileResumableToGemini(
         {
-          stream: storageStream.stream,
+          stream: verifiedStream,
           contentLength: storageStream.contentLength,
           mimeType: doc.mime_type,
           displayName: doc.id,
@@ -240,6 +245,13 @@ async function analyzeOwnedDocumentWithGemini<T>(
         deps.gemini,
       );
     } catch (streamErr) {
+      await verifiedStream.cancel().catch(() => {});
+      if (
+        streamErr instanceof Error &&
+        streamErr.message === "DOCUMENT_SIGNATURE_MISMATCH"
+      ) {
+        throw streamErr;
+      }
       if (doc.file_size > INLINE_FALLBACK_MAX_BYTES) {
         throw streamErr;
       }
@@ -335,6 +347,10 @@ export async function processOwnedDocument(
   const doc = await getOwnedDocumentForProcessing(authContext, documentId);
   const nowMs = options.nowMs ?? Date.now();
   const leaseSeconds = options.leaseSeconds ?? EXTRACTION_LOCK_LEASE_SECONDS;
+
+  if (doc.processing_status === "deleting") {
+    throw new Error("DOCUMENT_DELETING");
+  }
 
   if (isDocumentProcessingActive(doc, nowMs)) {
     throw new Error("EXTRACTION_IN_PROGRESS");
@@ -488,6 +504,9 @@ export async function extractProposedRequirements(
     );
     if (doc.application_id !== params.applicationId) {
       throw new Error("Document does not belong to the target application.");
+    }
+    if (doc.processing_status === "deleting") {
+      throw new Error("DOCUMENT_DELETING");
     }
     const response = await analyzeOwnedDocumentWithGemini<{
       requirements?: Array<Record<string, unknown>>;

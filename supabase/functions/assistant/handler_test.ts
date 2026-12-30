@@ -181,6 +181,23 @@ function createAssistantMockAuthContext(options?: {
   } satisfies AuthenticatedContext;
 }
 
+const allowRateLimitClient = {
+  rpc: (fnName: string) => {
+    if (fnName === "consume_gemini_rate_limits") {
+      return Promise.resolve({
+        data: [{
+          allowed: true,
+          blocked_bucket: null,
+          current_count: 1,
+          retry_after_seconds: 0,
+        }],
+        error: null,
+      });
+    }
+    return Promise.resolve({ data: null, error: { message: "unknown rpc" } });
+  },
+} as unknown as SupabaseClient;
+
 Deno.test("POST /assistant requires authentication (401)", async () => {
   const req = new Request("http://localhost/functions/v1/assistant", {
     method: "POST",
@@ -277,6 +294,7 @@ Deno.test("POST /assistant demotes starter_unverified templates out of confirmed
 
   const res = await handleAssistantRequest(req, {
     authenticateFn: () => Promise.resolve({ ok: true, context: authCtx }),
+    serviceClientFactory: () => allowRateLimitClient,
     gemini: {
       fetchFn: mockFetch,
       apiKey: "test-gemini-key",
@@ -446,6 +464,7 @@ Deno.test("POST /assistant preserves DB-verified official URLs and confirmed fac
 
   const res = await handleAssistantRequest(req, {
     authenticateFn: () => Promise.resolve({ ok: true, context: authCtx }),
+    serviceClientFactory: () => allowRateLimitClient,
     gemini: {
       fetchFn: mockFetch,
       apiKey: "test-gemini-key",
@@ -601,6 +620,7 @@ Deno.test("POST /assistant adversarial: demotes proposed & starter leaks alongsi
     }),
     {
       authenticateFn: () => Promise.resolve({ ok: true, context: authCtx }),
+      serviceClientFactory: () => allowRateLimitClient,
       gemini: {
         fetchFn: mockFetch,
         apiKey: "test-gemini-key",
@@ -657,4 +677,60 @@ Deno.test("POST /assistant adversarial: demotes proposed & starter leaks alongsi
     body.cannotVerify.length >= 1,
     "Removed unverified URLs must be disclosed in cannotVerify",
   );
+});
+
+Deno.test("BH-02: POST /assistant returns 429 RATE_LIMITED before invoking Gemini", async () => {
+  const authCtx = createAssistantMockAuthContext();
+  let geminiCalled = false;
+  let seenBucket = "";
+  const deniedClient = {
+    rpc: (fnName: string, args: Record<string, unknown>) => {
+      if (fnName === "consume_gemini_rate_limits") {
+        seenBucket = String(args.p_endpoint_bucket ?? "");
+        return Promise.resolve({
+          data: [{
+            allowed: false,
+            blocked_bucket: "gemini_assistant",
+            current_count: 15,
+            retry_after_seconds: 17,
+          }],
+          error: null,
+        });
+      }
+      return Promise.resolve({ data: null, error: { message: "unexpected" } });
+    },
+  } as unknown as SupabaseClient;
+
+  const res = await handleAssistantRequest(
+    new Request("http://localhost/functions/v1/assistant", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        applicationId: APP_ID,
+        question: "What documents are required?",
+      }),
+    }),
+    {
+      authenticateFn: () => Promise.resolve({ ok: true, context: authCtx }),
+      serviceClientFactory: () => deniedClient,
+      gemini: {
+        fetchFn: () => {
+          geminiCalled = true;
+          return Promise.reject(new Error("Should not call Gemini"));
+        },
+        apiKey: "test-key",
+        model: "gemini-3.5-flash-lite",
+      },
+    },
+  );
+
+  assert(
+    res.status === 429 && !geminiCalled,
+    `Expected 429 before Gemini, got ${res.status}`,
+  );
+  assert(
+    seenBucket === "gemini_assistant",
+    `Expected gemini_assistant bucket, got ${seenBucket}`,
+  );
+  assert(res.headers.get("Retry-After") === "17", "Expected Retry-After: 17");
 });

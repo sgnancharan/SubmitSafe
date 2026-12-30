@@ -131,6 +131,20 @@ function createMockClients(options?: {
   } as unknown as SupabaseClient;
 
   const mockServiceSupabase = {
+    rpc: (fnName: string) => {
+      if (fnName === "consume_gemini_rate_limits") {
+        return Promise.resolve({
+          data: [{
+            allowed: true,
+            blocked_bucket: null,
+            current_count: 1,
+            retry_after_seconds: 0,
+          }],
+          error: null,
+        });
+      }
+      return Promise.resolve({ data: null, error: { message: "unknown rpc" } });
+    },
     from: (table: string) => {
       if (table === "application_requirements") {
         return {
@@ -626,9 +640,9 @@ Deno.test("requirements/extract forces official_source_url=null for binary docum
     serviceClientFactory: mocks.serviceClientFactory,
     fetchFn: () =>
       Promise.resolve(
-        new Response(new Uint8Array([37, 80, 68, 70]), {
+        new Response(new Uint8Array([37, 80, 68, 70, 45]), {
           status: 200,
-          headers: { "Content-Length": "4", "Content-Type": "application/pdf" },
+          headers: { "Content-Length": "5", "Content-Type": "application/pdf" },
         }),
       ),
     gemini: {
@@ -643,4 +657,53 @@ Deno.test("requirements/extract forces official_source_url=null for binary docum
     mocks.upsertedRows[0].official_source_url === null,
     "Binary guideline extraction must force official_source_url=null since Edge Runtime cannot independently verify URLs in binary files",
   );
+});
+
+Deno.test("BH-02: POST /requirements/extract returns 429 RATE_LIMITED before invoking Gemini", async () => {
+  const mocks = createMockClients();
+  let geminiCalled = false;
+  const deniedClient = {
+    rpc: () =>
+      Promise.resolve({
+        data: [{
+          allowed: false,
+          blocked_bucket: "gemini_extract",
+          current_count: 10,
+          retry_after_seconds: 25,
+        }],
+        error: null,
+      }),
+  } as unknown as SupabaseClient;
+
+  const res = await handleRequirementsRequest(
+    new Request("http://localhost/functions/v1/requirements/extract", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        applicationId: VALID_APP_ID,
+        sourceType: "text",
+        guidelineText:
+          "Applicants must provide a valid passport and recent bank statement.",
+      }),
+    }),
+    {
+      authenticateFn: () =>
+        Promise.resolve({ ok: true, context: mocks.authCtx }),
+      serviceClientFactory: () => deniedClient,
+      gemini: {
+        fetchFn: () => {
+          geminiCalled = true;
+          return Promise.reject(new Error("Should not call Gemini"));
+        },
+        apiKey: "test-key",
+        model: "gemini-3.5-flash-lite",
+      },
+    },
+  );
+
+  assert(
+    res.status === 429 && !geminiCalled,
+    `Expected 429 before Gemini, got ${res.status}`,
+  );
+  assert(res.headers.get("Retry-After") === "25", "Expected Retry-After: 25");
 });

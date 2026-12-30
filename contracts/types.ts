@@ -35,7 +35,8 @@ export type DocumentProcessingStatus =
   | "uploaded"
   | "processing"
   | "extracted"
-  | "failed";
+  | "failed"
+  | "deleting";
 
 export type ExtractionStatus =
   | "pending"

@@ -156,6 +156,17 @@ function createRevalidateMocks(options?: {
 
   const mockServiceClient = {
     rpc: (fnName: string, args: Record<string, unknown>) => {
+      if (fnName === "consume_gemini_rate_limits") {
+        return Promise.resolve({
+          data: [{
+            allowed: true,
+            blocked_bucket: null,
+            current_count: 1,
+            retry_after_seconds: 0,
+          }],
+          error: null,
+        });
+      }
       lockCalls++;
       const appId = String(args.p_application_id ?? "");
       const userId = String(args.p_user_id ?? "");
@@ -521,4 +532,45 @@ Deno.test("POST /revalidate ignores starter_unverified templates while enforcing
     body.overallReadiness === "ready" && body.findings.length === 0,
     "starter_unverified template must not generate findings or penalize /revalidate readiness",
   );
+});
+
+Deno.test("BH-02: POST /revalidate returns 429 RATE_LIMITED before acquiring lock", async () => {
+  const mocks = createRevalidateMocks();
+  let lockCalled = false;
+  const deniedClient = {
+    rpc: (fnName: string) => {
+      if (fnName === "consume_gemini_rate_limits") {
+        return Promise.resolve({
+          data: [{
+            allowed: false,
+            blocked_bucket: "gemini_user_min",
+            current_count: 20,
+            retry_after_seconds: 12,
+          }],
+          error: null,
+        });
+      }
+      lockCalled = true;
+      return Promise.resolve({ data: null, error: { message: "unexpected" } });
+    },
+  } as unknown as SupabaseClient;
+
+  const res = await handleRevalidateRequest(
+    new Request("http://localhost/functions/v1/revalidate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ applicationId: APP_ID }),
+    }),
+    {
+      authenticateFn: () =>
+        Promise.resolve({ ok: true, context: mocks.authCtx }),
+      serviceClientFactory: () => deniedClient,
+    },
+  );
+
+  assert(
+    res.status === 429 && !lockCalled,
+    `Expected 429 before acquiring lock, got ${res.status}`,
+  );
+  assert(res.headers.get("Retry-After") === "12", "Expected Retry-After: 12");
 });

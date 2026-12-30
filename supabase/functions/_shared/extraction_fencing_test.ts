@@ -199,9 +199,9 @@ Deno.test("stale extraction Worker A finishing late cannot overwrite Worker B's 
   async (input, init) => {
     const url = typeof input === "string" ? input : input.toString();
     if (url === "https://storage.local/doc") {
-      return new Response(new Uint8Array([37, 80, 68, 70]), {
+      return new Response(new Uint8Array([37, 80, 68, 70, 45]), {
         status: 200,
-        headers: { "Content-Length": "4", "Content-Type": "application/pdf" },
+        headers: { "Content-Length": "5", "Content-Type": "application/pdf" },
       });
     }
     if (url.endsWith("/upload/v1beta/files")) {
@@ -345,9 +345,9 @@ Deno.test("stale Worker A failing late cannot mark Worker B's active or complete
 
   const storageFetch: typeof fetch = () =>
     Promise.resolve(
-      new Response(new Uint8Array([37, 80, 68, 70]), {
+      new Response(new Uint8Array([37, 80, 68, 70, 45]), {
         status: 200,
-        headers: { "Content-Length": "4", "Content-Type": "application/pdf" },
+        headers: { "Content-Length": "5", "Content-Type": "application/pdf" },
       }),
     );
 
