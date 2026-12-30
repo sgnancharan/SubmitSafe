@@ -3,7 +3,9 @@
 import {
   AlertTriangle,
   ArrowRight,
+  CheckCircle2,
   CheckSquare,
+  ChevronRight,
   FileSearch,
   FolderKanban,
   FolderLock,
@@ -30,19 +32,22 @@ import {
 import {
   buildGreetingName,
   DASHBOARD_SORT_OPTIONS,
-  DASHBOARD_STATUS_FILTERS,
-  filterAndSortApplications,
   formatShortDate,
-  getApplicationStatusMeta,
   type DashboardSortKey,
-  type DashboardStatusFilter,
 } from "@/lib/workspace/dashboard-helpers";
+import {
+  buildDashboardOverview,
+  classifyApplicationStatus,
+  type EffectiveStatusKey,
+} from "@/lib/workspace/dashboard-overview";
 import { resolveResumeAction } from "@/lib/workspace/resume-action";
 import type {
   ApplicationSummary,
   ApplicationTypeSummary,
   SystemRequirementSummary,
 } from "@/lib/workspace/server-queries";
+
+type EffectiveFilterKey = "all" | "draft" | "needs_attention" | "stale" | "ready";
 
 const ONBOARDING_STEPS = [
   {
@@ -78,6 +83,17 @@ interface DashboardApplicationsProps {
   userEmail?: string | null;
 }
 
+function matchesEffectiveFilter(
+  key: EffectiveStatusKey,
+  filter: EffectiveFilterKey,
+): boolean {
+  if (filter === "all") return true;
+  if (filter === "draft") {
+    return key === "draft" || key === "collecting_documents" || key === "verifying";
+  }
+  return key === filter;
+}
+
 export function DashboardApplications({
   initialApplications,
   applicationTypes,
@@ -101,10 +117,11 @@ export function DashboardApplications({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [mobileNavOpen]);
+
   const [createOpen, setCreateOpen] = React.useState(false);
   const [searchQuery, setSearchQuery] = React.useState("");
   const [statusFilter, setStatusFilter] =
-    React.useState<DashboardStatusFilter>("all");
+    React.useState<EffectiveFilterKey>("all");
   const [sortBy, setSortBy] =
     React.useState<DashboardSortKey>("updated_desc");
   const [activeNav, setActiveNav] = React.useState<"dashboard" | "applications">(
@@ -143,15 +160,96 @@ export function DashboardApplications({
       .join("") || "U";
   const firstName = buildGreetingName(displayName);
 
-  const visibleApplications = React.useMemo(
-    () =>
-      filterAndSortApplications(applications, {
-        query: searchQuery,
-        statusFilter,
-        sortBy,
-      }),
-    [applications, searchQuery, statusFilter, sortBy],
+  const overview = React.useMemo(
+    () => buildDashboardOverview(applications),
+    [applications],
   );
+
+  const classifiedEntries = React.useMemo(
+    () =>
+      applications.map((app) => ({
+        app,
+        classified: classifyApplicationStatus(app),
+        resume: resolveResumeAction(app),
+      })),
+    [applications],
+  );
+
+  const filterCounts = React.useMemo(() => {
+    let draft = 0;
+    let needsAttention = 0;
+    let stale = 0;
+    let ready = 0;
+    for (const entry of classifiedEntries) {
+      if (entry.classified.isStrictlyReady) ready += 1;
+      else if (entry.classified.key === "stale") stale += 1;
+      else if (entry.classified.key === "needs_attention") needsAttention += 1;
+      else draft += 1;
+    }
+    return { all: classifiedEntries.length, draft, needsAttention, stale, ready };
+  }, [classifiedEntries]);
+
+  const statusFilterPills = React.useMemo(() => {
+    const pills: Array<{ key: EffectiveFilterKey; label: string; count: number }> = [
+      { key: "all", label: "All", count: filterCounts.all },
+      { key: "draft", label: "Draft", count: filterCounts.draft },
+    ];
+    if (filterCounts.needsAttention > 0 || statusFilter === "needs_attention") {
+      pills.push({
+        key: "needs_attention",
+        label: "Needs attention",
+        count: filterCounts.needsAttention,
+      });
+    }
+    if (filterCounts.stale > 0 || statusFilter === "stale") {
+      pills.push({
+        key: "stale",
+        label: "Needs revalidation",
+        count: filterCounts.stale,
+      });
+    }
+    pills.push({ key: "ready", label: "Ready", count: filterCounts.ready });
+    return pills;
+  }, [filterCounts, statusFilter]);
+
+  const visibleEntries = React.useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const filtered = classifiedEntries.filter(({ app, classified }) => {
+      const matchesQuery =
+        !q ||
+        app.title.toLowerCase().includes(q) ||
+        (app.application_type_name?.toLowerCase().includes(q) ?? false);
+      return matchesQuery && matchesEffectiveFilter(classified.key, statusFilter);
+    });
+
+    const sorted = [...filtered];
+    sorted.sort((a, b) => {
+      if (sortBy === "title_asc") {
+        return a.app.title.localeCompare(b.app.title);
+      }
+      if (sortBy === "status") {
+        const rank = (k: EffectiveStatusKey) =>
+          k === "needs_attention"
+            ? 0
+            : k === "stale"
+              ? 1
+              : k === "verifying"
+                ? 2
+                : k === "collecting_documents"
+                  ? 3
+                  : k === "draft"
+                    ? 4
+                    : 5;
+        const diffRank = rank(a.classified.key) - rank(b.classified.key);
+        if (diffRank !== 0) return diffRank;
+      }
+      const diff =
+        new Date(b.app.updated_at).getTime() -
+        new Date(a.app.updated_at).getTime();
+      return sortBy === "updated_asc" ? -diff : diff;
+    });
+    return sorted;
+  }, [classifiedEntries, searchQuery, statusFilter, sortBy]);
 
   function handleCreated(created: ApplicationSummary) {
     setApplications((prev) => [created, ...prev]);
@@ -165,20 +263,9 @@ export function DashboardApplications({
       key: "dashboard" | "applications";
       label: string;
       icon: typeof LayoutDashboard;
-      href: string;
     }> = [
-      {
-        key: "dashboard",
-        label: "Dashboard",
-        icon: LayoutDashboard,
-        href: "/dashboard",
-      },
-      {
-        key: "applications",
-        label: "Applications",
-        icon: FolderKanban,
-        href: "/dashboard?view=applications",
-      },
+      { key: "dashboard", label: "Dashboard", icon: LayoutDashboard },
+      { key: "applications", label: "Applications", icon: FolderKanban },
     ];
 
     return (
@@ -210,6 +297,528 @@ export function DashboardApplications({
           );
         })}
       </nav>
+    );
+  }
+
+  function renderEmptyOnboarding() {
+    return (
+      <section
+        id="applications"
+        className="space-y-6 rounded-2xl border border-rule-strong bg-card p-6 shadow-[var(--shadow-paper)] sm:p-8"
+      >
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+          <div className="max-w-xl space-y-2">
+            <StatusPill tone="neutral">No applications yet</StatusPill>
+            <h2 className="text-xl font-bold tracking-tight text-ink sm:text-2xl">
+              Prepare your first application{" "}
+              <span className="font-serif text-[1.1em] font-normal italic text-electric">
+                with confidence
+              </span>
+            </h2>
+            <p className="text-sm leading-relaxed text-ink-muted">
+              SUBMITSAFE builds a structured document checklist so you can catch
+              missing files, validity issues, and mismatched details before
+              submitting to an admissions or scholarship portal.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setCreateOpen(true)}
+            className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-electric px-4 text-sm font-semibold text-white ss-transition hover:bg-electric-hover"
+          >
+            Create your first application
+            <ArrowRight className="size-4" aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="grid gap-4 border-t border-rule pt-6 md:grid-cols-3">
+          {ONBOARDING_STEPS.map((item) => {
+            const Icon = item.icon;
+            return (
+              <div
+                key={item.step}
+                className="space-y-2.5 rounded-xl border border-rule bg-porcelain p-4"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="grid size-8 place-items-center rounded-lg border border-electric-tint bg-electric-wash text-electric">
+                    <Icon className="size-4" aria-hidden="true" />
+                  </span>
+                  <span className="font-mono text-[11px] text-ink-subtle">
+                    Step {item.step}
+                  </span>
+                </div>
+                <h3 className="text-sm font-semibold text-ink">{item.title}</h3>
+                <p className="text-xs leading-relaxed text-ink-muted">
+                  {item.description}
+                </p>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+    );
+  }
+
+  function renderDashboardView() {
+    return (
+      <div className="flex flex-col gap-6">
+        {/* Personalized Header (matches Dashboard Reference) */}
+        <section className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+          <div className="space-y-1">
+            <h1 className="text-[28px] font-bold leading-tight tracking-[-0.03em] text-ink sm:text-[34px]">
+              {firstName ? (
+                <>
+                  Welcome back,{" "}
+                  <span className="font-serif text-[1.12em] font-normal italic text-electric">
+                    {firstName}
+                  </span>
+                </>
+              ) : (
+                <>
+                  Welcome{" "}
+                  <span className="font-serif text-[1.12em] font-normal italic text-electric">
+                    back
+                  </span>
+                </>
+              )}
+            </h1>
+            <p className="text-sm text-ink-muted">
+              Here&apos;s where your applications stand.
+            </p>
+          </div>
+          {applications.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => setCreateOpen(true)}
+              className="inline-flex h-9 w-fit shrink-0 items-center justify-center gap-1.5 rounded-lg border border-rule-strong bg-card px-3.5 text-xs font-semibold text-ink ss-transition hover:border-ink"
+            >
+              <Plus className="size-3.5" aria-hidden="true" />
+              Create application
+            </button>
+          ) : null}
+        </section>
+
+        {applications.length === 0 ? (
+          renderEmptyOnboarding()
+        ) : (
+          <>
+            {/* Compact 3-Metric Row */}
+            <section
+              aria-label="Application overview metrics"
+              className="grid grid-cols-3 gap-3 sm:gap-4"
+            >
+              <div className="rounded-xl border border-rule bg-card px-4 py-4 sm:px-5">
+                <div className="text-xs font-medium text-ink-subtle sm:text-[13px]">
+                  Applications
+                </div>
+                <div className="mt-1.5 text-2xl font-bold tracking-tight text-ink tabular-nums sm:text-[28px]">
+                  {overview.totalCount}
+                </div>
+              </div>
+              <div className="rounded-xl border border-rule bg-card px-4 py-4 sm:px-5">
+                <div className="text-xs font-medium text-ink-subtle sm:text-[13px]">
+                  Ready
+                </div>
+                <div className="mt-1.5 text-2xl font-bold tracking-tight text-ink tabular-nums sm:text-[28px]">
+                  {overview.readyCount}
+                </div>
+              </div>
+              <div className="rounded-xl border border-rule bg-card px-4 py-4 sm:px-5">
+                <div className="text-xs font-medium text-ink-subtle sm:text-[13px]">
+                  In progress
+                </div>
+                <div className="mt-1.5 text-2xl font-bold tracking-tight text-ink tabular-nums sm:text-[28px]">
+                  {overview.inProgressCount}
+                </div>
+              </div>
+            </section>
+
+            {/* Prominent Electric Blue Resume Card (matches Reference) */}
+            {overview.resumeTarget ? (
+              <section
+                aria-label="Continue your journey"
+                className="flex flex-col gap-4 rounded-2xl bg-electric px-5 py-5 text-white sm:flex-row sm:items-center sm:justify-between sm:px-7 sm:py-6"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="font-mono text-[10.5px] font-semibold tracking-[0.09em] text-white/80 uppercase">
+                    Pick up where you left off
+                  </div>
+                  <h2 className="text-lg font-bold tracking-tight text-white sm:text-[21px]">
+                    {overview.resumeTarget.app.title}
+                  </h2>
+                  <p className="text-[13.5px] text-white/88">
+                    {overview.resumeTarget.nextStepText}
+                  </p>
+                </div>
+
+                <Link
+                  href={overview.resumeTarget.action.href}
+                  className="inline-flex h-10 w-fit shrink-0 items-center justify-center gap-1.5 rounded-lg bg-white px-5 text-sm font-semibold text-electric ss-transition hover:bg-electric-wash"
+                >
+                  Continue
+                  <ArrowRight className="size-4" aria-hidden="true" />
+                </Link>
+              </section>
+            ) : (
+              <section
+                aria-label="All applications ready"
+                className="flex flex-col gap-3 rounded-2xl border border-success-border bg-success-bg px-5 py-5 sm:flex-row sm:items-center sm:justify-between sm:px-6"
+              >
+                <div className="flex items-start gap-3">
+                  <CheckCircle2
+                    className="mt-0.5 size-5 shrink-0 text-success"
+                    aria-hidden="true"
+                  />
+                  <div>
+                    <h2 className="text-base font-bold text-ink">
+                      All active applications are verified ready
+                    </h2>
+                    <p className="text-xs text-ink-muted">
+                      Review reports before submitting to each portal.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigateSection("applications")}
+                  className="inline-flex h-9 w-fit shrink-0 items-center gap-1.5 rounded-lg border border-success-border bg-card px-4 text-xs font-semibold text-ink hover:border-ink"
+                >
+                  View all applications
+                  <ArrowRight className="size-3.5" aria-hidden="true" />
+                </button>
+              </section>
+            )}
+
+            {/* Needs Your Attention (deduplicated from resume card) */}
+            <section aria-labelledby="dash-attn-heading" className="space-y-2.5 pt-1">
+              <h2
+                id="dash-attn-heading"
+                className="text-[15px] font-bold tracking-tight text-ink"
+              >
+                Needs your attention
+              </h2>
+
+              {overview.attentionItems.length === 0 ? (
+                <p className="py-1 text-sm text-ink-muted">
+                  No other applications need attention right now.
+                </p>
+              ) : (
+                <ul className="divide-y divide-rule">
+                  {overview.attentionItems.map((item) => {
+                    const dotClass =
+                      item.kind === "blocking"
+                        ? "bg-error"
+                        : item.kind === "stale" || item.kind === "warning"
+                          ? "bg-warning"
+                          : "bg-warning";
+                    return (
+                      <li
+                        key={item.id}
+                        className="flex flex-col gap-1.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
+                      >
+                        <div className="flex min-w-0 items-center gap-2.5 text-sm text-ink">
+                          <span
+                            aria-hidden="true"
+                            className={cn(
+                              "size-2 shrink-0 rounded-full",
+                              dotClass,
+                            )}
+                          />
+                          <span className="min-w-0">{item.message}</span>
+                        </div>
+                        <Link
+                          href={item.action.href}
+                          className="ml-[18px] inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-electric ss-transition hover:text-electric-hover sm:ml-0"
+                        >
+                          {item.action.label}
+                          <ChevronRight className="size-3.5" aria-hidden="true" />
+                        </Link>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </section>
+
+            {/* Recently Updated Applications (honest label based strictly on updated_at) */}
+            {overview.recentUpdates.length > 0 ? (
+              <section
+                aria-labelledby="dash-recent-heading"
+                className="space-y-2.5 border-t border-rule pt-5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2
+                    id="dash-recent-heading"
+                    className="text-[15px] font-bold tracking-tight text-ink"
+                  >
+                    Recently updated applications
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => navigateSection("applications")}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-electric ss-transition hover:text-electric-hover"
+                  >
+                    View all applications
+                    <ArrowRight className="size-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+
+                <ul className="divide-y divide-rule">
+                  {overview.recentUpdates.map((item) => {
+                    const dotClass =
+                      item.statusTone === "ok"
+                        ? "bg-success"
+                        : item.statusTone === "err"
+                          ? "bg-error"
+                          : item.statusTone === "warn"
+                            ? "bg-warning"
+                            : "bg-ink-subtle/45";
+                    return (
+                      <li key={item.appId}>
+                        <Link
+                          href={item.href}
+                          className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-sm ss-transition hover:text-electric"
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5 text-ink-muted">
+                            <span
+                              aria-hidden="true"
+                              className={cn(
+                                "size-2 shrink-0 rounded-full",
+                                dotClass,
+                              )}
+                            />
+                            <span className="truncate font-medium text-ink">
+                              {item.appTitle}
+                            </span>
+                            <span aria-hidden="true" className="text-rule-strong">
+                              ·
+                            </span>
+                            <span className="text-xs text-ink-subtle">
+                              {item.statusLabel}
+                            </span>
+                          </div>
+                          <span className="ml-[18px] text-xs text-ink-subtle tabular-nums sm:ml-0">
+                            Updated {formatShortDate(item.updatedAt)}
+                          </span>
+                        </Link>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            ) : null}
+          </>
+        )}
+      </div>
+    );
+  }
+
+  function renderApplicationsView() {
+    return (
+      <div className="flex flex-col gap-5">
+        {/* Header (matches Applications Reference) */}
+        <section className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="space-y-1">
+            <h1 className="text-[28px] font-bold leading-tight tracking-[-0.03em] text-ink sm:text-[34px]">
+              Your{" "}
+              <span className="font-serif text-[1.12em] font-normal italic text-electric">
+                applications
+              </span>
+            </h1>
+            <p className="text-sm text-ink-muted">
+              Manage and track all your applications.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setCreateOpen(true)}
+            className="inline-flex h-10 w-fit shrink-0 items-center justify-center gap-1.5 rounded-lg bg-electric px-4 text-sm font-semibold text-white ss-transition hover:bg-electric-hover"
+          >
+            <Plus className="size-4" aria-hidden="true" />
+            Create application
+          </button>
+        </section>
+
+        {applications.length === 0 ? (
+          renderEmptyOnboarding()
+        ) : (
+          <>
+            {/* Status Filter Pills with live counts */}
+            <div
+              className="flex flex-wrap items-center gap-2"
+              role="group"
+              aria-label="Filter applications by status"
+            >
+              {statusFilterPills.map((pill) => {
+                const isActive = statusFilter === pill.key;
+                return (
+                  <button
+                    key={pill.key}
+                    type="button"
+                    aria-pressed={isActive}
+                    onClick={() => setStatusFilter(pill.key)}
+                    className={cn(
+                      "rounded-lg px-3.5 py-1.5 text-[13px] font-medium ss-transition",
+                      isActive
+                        ? "bg-electric-tint font-semibold text-electric"
+                        : "text-ink-muted hover:bg-porcelain-recessed hover:text-ink",
+                    )}
+                  >
+                    {pill.label}{" "}
+                    <span className="tabular-nums">({pill.count})</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Full-width Search + Right Sort Dropdown */}
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+              <div className="relative min-w-0 flex-1">
+                <Search
+                  className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-ink-subtle"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search applications..."
+                  aria-label="Search applications"
+                  className="h-10 w-full rounded-xl border border-rule-strong bg-card pl-10 pr-3.5 text-sm text-ink placeholder:text-ink-subtle outline-none focus:border-electric focus:ring-3 focus:ring-electric-tint"
+                />
+              </div>
+
+              <label htmlFor="applications-sort" className="sr-only">
+                Sort applications
+              </label>
+              <select
+                id="applications-sort"
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as DashboardSortKey)}
+                className="h-10 w-full shrink-0 rounded-xl border border-rule-strong bg-card px-3.5 text-sm font-medium text-ink outline-none focus:border-electric focus:ring-3 focus:ring-electric-tint sm:w-[190px]"
+              >
+                {DASHBOARD_SORT_OPTIONS.map((opt) => (
+                  <option key={opt.key} value={opt.key}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Compact Single-Row List (stacked cleanly on mobile, no grid/list toggle) */}
+            {visibleEntries.length === 0 ? (
+              <EmptyStatePanel
+                title={
+                  searchQuery.trim()
+                    ? "No matching applications"
+                    : "No applications in this status"
+                }
+                description={
+                  searchQuery.trim()
+                    ? "Try a different search term or reset your active filters."
+                    : "Switch status back to All to view every application."
+                }
+                action={
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery("");
+                      setStatusFilter("all");
+                    }}
+                    className="inline-flex h-8 items-center rounded-lg border border-rule-strong bg-card px-3 text-xs font-semibold text-ink hover:border-ink"
+                  >
+                    Clear filters
+                  </button>
+                }
+              />
+            ) : (
+              <div className="flex flex-col gap-2.5" role="list">
+                {visibleEntries.map(({ app, classified, resume }) => {
+                  const hasScore = typeof app.latest_readiness_score === "number";
+                  return (
+                    <Link
+                      key={app.id}
+                      role="listitem"
+                      href={resume.href}
+                      className="group flex flex-col gap-3 rounded-xl border border-rule-strong bg-card px-4 py-4 ss-transition hover:border-electric/60 sm:flex-row sm:items-center sm:justify-between sm:gap-5 sm:px-5"
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="truncate text-[15px] font-bold tracking-tight text-ink group-hover:text-electric">
+                          {app.title}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12.5px] text-ink-muted">
+                          <span>{classified.subtitle}</span>
+                          {hasScore && !classified.hasZeroConfirmedRequirements ? (
+                            <>
+                              <span
+                                aria-hidden="true"
+                                className="text-rule-strong"
+                              >
+                                ·
+                              </span>
+                              <span className="font-mono text-[11.5px] tabular-nums">
+                                Score {app.latest_readiness_score}/100
+                              </span>
+                            </>
+                          ) : null}
+                          {classified.findingNote ? (
+                            <>
+                              <span
+                                aria-hidden="true"
+                                className="text-rule-strong"
+                              >
+                                ·
+                              </span>
+                              <span
+                                className={cn(
+                                  "font-medium",
+                                  classified.findingTone === "err"
+                                    ? "text-error"
+                                    : classified.findingTone === "warn"
+                                      ? "text-warning"
+                                      : "text-ink-subtle",
+                                )}
+                              >
+                                {classified.findingNote}
+                              </span>
+                            </>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-4 sm:justify-end sm:gap-6">
+                        <span
+                          className="min-w-[34px] text-left font-mono text-[13px] text-ink-muted tabular-nums sm:text-right"
+                          aria-label={
+                            classified.hasZeroConfirmedRequirements
+                              ? "Requirements not confirmed yet"
+                              : `Uploaded documents ratio ${classified.uploadRatioLabel}`
+                          }
+                        >
+                          {classified.uploadRatioLabel}
+                        </span>
+
+                        <div className="min-w-[92px] sm:flex sm:justify-center">
+                          <StatusPill tone={classified.tone}>
+                            {classified.label}
+                          </StatusPill>
+                        </div>
+
+                        <ArrowRight
+                          className="size-4 shrink-0 text-electric transition-transform duration-150 group-hover:translate-x-0.5"
+                          aria-hidden="true"
+                        />
+                      </div>
+                    </Link>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        )}
+      </div>
     );
   }
 
@@ -332,344 +941,44 @@ export function DashboardApplications({
         </header>
 
         <main className="min-h-0 flex-1 lg:overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-[1100px] flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
-          {/* Header (adapts cleanly to Dashboard vs Applications management view) */}
-          <section className="flex flex-col gap-4 border-b border-rule pb-5 sm:flex-row sm:items-end sm:justify-between">
-            <div className="space-y-1">
-              <h1 className="text-3xl font-bold tracking-[-0.03em] text-ink sm:text-[32px]">
-                {activeNav === "applications" ? (
-                  <>
-                    Your{" "}
-                    <span className="font-serif text-[1.1em] font-normal italic text-electric">
-                      applications
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    {firstName ? `Welcome back, ` : "Your "}
-                    <span className="font-serif text-[1.1em] font-normal italic text-electric">
-                      {firstName ? `${firstName}` : "applications"}
-                    </span>
-                  </>
-                )}
-              </h1>
-              <p className="max-w-xl text-sm leading-relaxed text-ink-muted">
-                {activeNav === "applications"
-                  ? "Search, filter, sort, and open any application checklist or readiness review."
-                  : "Organize your required documents, confirm official rules, and review deterministic readiness checks before submitting."}
-              </p>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setCreateOpen(true)}
-              className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-electric px-4 text-sm font-semibold text-white ss-transition hover:bg-electric-hover"
-            >
-              <Plus className="size-4" aria-hidden="true" />
-              Create application
-            </button>
-          </section>
-
-          {/* Load Error Banner */}
-          {initialLoadError ? (
-            <ErrorStateBanner
-              title="Could not load applications"
-              message={initialLoadError}
-              onRetry={() => router.refresh()}
-            />
-          ) : null}
-
-          {/* Migration 0004 pending notice */}
-          {migration0004Pending ? (
-            <div
-              role="status"
-              className="flex items-start gap-3 rounded-xl border border-warning-border bg-warning-bg px-4 py-3 text-xs text-ink"
-            >
-              <AlertTriangle
-                className="mt-0.5 size-4 shrink-0 text-warning"
-                aria-hidden="true"
+          <div className="mx-auto flex w-full max-w-[960px] flex-col gap-5 px-4 py-6 sm:px-6 lg:px-10 lg:py-10">
+            {/* Load Error Banner */}
+            {initialLoadError ? (
+              <ErrorStateBanner
+                title="Could not load applications"
+                message={initialLoadError}
+                onRetry={() => router.refresh()}
               />
-              <p className="leading-relaxed text-ink-muted">
-                <strong className="font-semibold text-warning">
-                  Some checklist metrics are unavailable:
-                </strong>{" "}
-                Migration{" "}
-                <code className="font-mono text-[11px] text-ink">
-                  202612290004
-                </code>{" "}
-                is not yet confirmed applied on the linked Supabase project.
-                Application creation and workspace navigation still work.
-              </p>
-            </div>
-          ) : null}
+            ) : null}
 
-          {/* Applications Section OR New Student Empty State */}
-          {applications.length === 0 ? (
-            <section
-              id="applications"
-              className="space-y-6 rounded-2xl border border-rule-strong bg-card p-6 shadow-[var(--shadow-paper)] sm:p-8"
-            >
-              <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-                <div className="space-y-2 max-w-xl">
-                  <StatusPill tone="neutral">No applications yet</StatusPill>
-                  <h2 className="text-xl font-bold tracking-tight text-ink sm:text-2xl">
-                    Prepare your first application{" "}
-                    <span className="font-serif text-[1.1em] font-normal italic text-electric">
-                      with confidence
-                    </span>
-                  </h2>
-                  <p className="text-sm leading-relaxed text-ink-muted">
-                    SUBMITSAFE builds a structured document checklist so you can
-                    catch missing files, validity issues, and mismatched details
-                    before submitting to an admissions or scholarship portal.
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => setCreateOpen(true)}
-                  className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-electric px-4 text-sm font-semibold text-white ss-transition hover:bg-electric-hover"
-                >
-                  Create your first application
-                  <ArrowRight className="size-4" aria-hidden="true" />
-                </button>
-              </div>
-
-              <div className="grid gap-4 border-t border-rule pt-6 md:grid-cols-3">
-                {ONBOARDING_STEPS.map((item) => {
-                  const Icon = item.icon;
-                  return (
-                    <div
-                      key={item.step}
-                      className="space-y-2.5 rounded-xl border border-rule bg-porcelain p-4"
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="grid size-8 place-items-center rounded-lg border border-electric-tint bg-electric-wash text-electric">
-                          <Icon className="size-4" aria-hidden="true" />
-                        </span>
-                        <span className="font-mono text-[11px] text-ink-subtle">
-                          Step {item.step}
-                        </span>
-                      </div>
-                      <h3 className="text-sm font-semibold text-ink">
-                        {item.title}
-                      </h3>
-                      <p className="text-xs leading-relaxed text-ink-muted">
-                        {item.description}
-                      </p>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          ) : (
-            <section id="applications" className="space-y-4">
-              {/* Toolbar: Heading, Search, Status Filter, Sort */}
-              <div className="flex flex-col gap-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-base font-bold tracking-tight text-ink">
-                    Your applications{" "}
-                    <span className="font-mono text-xs font-normal text-ink-subtle">
-                      ({visibleApplications.length}
-                      {visibleApplications.length !== applications.length
-                        ? ` of ${applications.length}`
-                        : ""}
-                      )
-                    </span>
-                  </h2>
-
-                  <div className="flex items-center gap-2">
-                    <label
-                      htmlFor="dashboard-sort"
-                      className="text-xs text-ink-subtle"
-                    >
-                      Sort
-                    </label>
-                    <select
-                      id="dashboard-sort"
-                      value={sortBy}
-                      onChange={(e) =>
-                        setSortBy(e.target.value as DashboardSortKey)
-                      }
-                      className="h-8 rounded-lg border border-rule-strong bg-card px-2.5 text-xs font-medium text-ink outline-none focus:border-electric focus:ring-3 focus:ring-electric-tint"
-                    >
-                      {DASHBOARD_SORT_OPTIONS.map((opt) => (
-                        <option key={opt.key} value={opt.key}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="relative w-full sm:max-w-xs">
-                    <Search
-                      className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-subtle"
-                      aria-hidden="true"
-                    />
-                    <input
-                      type="search"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Search applications..."
-                      aria-label="Search applications"
-                      className="h-9 w-full rounded-lg border border-rule-strong bg-card pl-9 pr-3 text-sm text-ink placeholder:text-ink-subtle outline-none focus:border-electric focus:ring-3 focus:ring-electric-tint"
-                    />
-                  </div>
-
-                  <div
-                    className="flex flex-wrap gap-1.5"
-                    role="group"
-                    aria-label="Filter applications by status"
-                  >
-                    {DASHBOARD_STATUS_FILTERS.map((opt) => (
-                      <button
-                        key={opt.key}
-                        type="button"
-                        onClick={() => setStatusFilter(opt.key)}
-                        className={cn(
-                          "rounded-full border px-3 py-1 text-xs font-medium ss-transition",
-                          statusFilter === opt.key
-                            ? "border-electric bg-electric text-white"
-                            : "border-rule-strong bg-card text-ink-muted hover:border-ink hover:text-ink",
-                        )}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              {/* Application Cards Grid */}
-              {visibleApplications.length === 0 ? (
-                <EmptyStatePanel
-                  title="No applications match your filter"
-                  description="Try clearing the search box or switching status back to All."
-                  action={
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSearchQuery("");
-                        setStatusFilter("all");
-                      }}
-                      className="inline-flex h-8 items-center rounded-lg border border-rule-strong bg-card px-3 text-xs font-semibold text-ink hover:border-ink"
-                    >
-                      Clear filters
-                    </button>
-                  }
+            {/* Migration 0004 pending notice */}
+            {migration0004Pending ? (
+              <div
+                role="status"
+                className="flex items-start gap-3 rounded-xl border border-warning-border bg-warning-bg px-4 py-3 text-xs text-ink"
+              >
+                <AlertTriangle
+                  className="mt-0.5 size-4 shrink-0 text-warning"
+                  aria-hidden="true"
                 />
-              ) : (
-                <div className="grid gap-4 md:grid-cols-2">
-                  {visibleApplications.map((app) => {
-                    const statusMeta = getApplicationStatusMeta(app.status);
-                    const hasScore =
-                      typeof app.latest_readiness_score === "number";
-                    const hasConfirmed =
-                      typeof app.confirmed_requirement_count === "number";
-                    const hasDocs = typeof app.document_count === "number";
-                    const hasIssues = typeof app.open_issue_count === "number";
+                <p className="leading-relaxed text-ink-muted">
+                  <strong className="font-semibold text-warning">
+                    Some checklist metrics are unavailable:
+                  </strong>{" "}
+                  Migration{" "}
+                  <code className="font-mono text-[11px] text-ink">
+                    202612290004
+                  </code>{" "}
+                  is not yet confirmed applied on the linked Supabase project.
+                  Application creation and workspace navigation still work.
+                </p>
+              </div>
+            ) : null}
 
-                    return (
-                      <article
-                        key={app.id}
-                        className="flex flex-col justify-between gap-4 rounded-xl border border-rule-strong bg-card p-5 shadow-[var(--shadow-paper)] ss-transition hover:border-electric/60"
-                      >
-                        <div className="space-y-3">
-                          <div className="flex flex-wrap items-start justify-between gap-2">
-                            <div className="min-w-0 space-y-0.5">
-                              <h3 className="text-base font-bold tracking-tight text-ink">
-                                {app.title}
-                              </h3>
-                              <p className="text-xs font-medium text-ink-subtle">
-                                {app.application_type_name ?? "Application"}
-                              </p>
-                            </div>
-                            <StatusPill tone={statusMeta.tone} showDot>
-                              {statusMeta.label}
-                            </StatusPill>
-                          </div>
-
-                          {/* Real backend-derived metadata only — never fabricate */}
-                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-ink-muted">
-                            {hasDocs ? (
-                              <span className="font-mono text-[11.5px] tabular-nums">
-                                {app.document_count} doc
-                                {app.document_count === 1 ? "" : "s"} uploaded
-                              </span>
-                            ) : null}
-                            {hasConfirmed &&
-                            (app.confirmed_requirement_count ?? 0) > 0 ? (
-                              <span className="font-mono text-[11.5px] tabular-nums">
-                                {app.confirmed_requirement_count} confirmed rule
-                                {app.confirmed_requirement_count === 1
-                                  ? ""
-                                  : "s"}
-                              </span>
-                            ) : null}
-                            {hasScore ? (
-                              <span className="font-mono text-[11.5px] font-semibold text-electric tabular-nums">
-                                Score {app.latest_readiness_score}/100
-                              </span>
-                            ) : (
-                              <span className="text-[11.5px] text-ink-subtle">
-                                Not analyzed yet
-                              </span>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-rule pt-3.5 text-xs">
-                          <div className="flex flex-wrap items-center gap-2.5 text-ink-subtle">
-                            {hasIssues ? (
-                              <span
-                                className={cn(
-                                  "font-mono text-[11px] tabular-nums",
-                                  (app.open_issue_count ?? 0) > 0
-                                    ? "font-semibold text-error"
-                                    : "text-success",
-                                )}
-                              >
-                                {app.open_issue_count} open issue
-                                {app.open_issue_count === 1 ? "" : "s"}
-                              </span>
-                            ) : null}
-                            {hasIssues ? (
-                              <span
-                                aria-hidden="true"
-                                className="text-rule-strong"
-                              >
-                                ·
-                              </span>
-                            ) : null}
-                            <span>Updated {formatShortDate(app.updated_at)}</span>
-                          </div>
-
-                          {(() => {
-                            const resume = resolveResumeAction(app);
-                            return (
-                              <Link
-                                href={resume.href}
-                                className="inline-flex items-center gap-1.5 font-semibold text-electric ss-transition hover:text-electric-hover"
-                              >
-                                {resume.label}
-                                <ArrowRight
-                                  className="size-3.5"
-                                  aria-hidden="true"
-                                />
-                              </Link>
-                            );
-                          })()}
-                        </div>
-                      </article>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
-          )}
-        </div>
+            {activeNav === "applications"
+              ? renderApplicationsView()
+              : renderDashboardView()}
+          </div>
         </main>
       </div>
 

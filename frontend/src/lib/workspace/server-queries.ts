@@ -29,7 +29,11 @@ export interface ApplicationSummary {
   starter_template_count?: number | null;
   latest_readiness_score?: number | null;
   latest_overall_readiness?: OverallReadiness | null;
+  latest_run_is_stale?: boolean | null;
   open_issue_count?: number | null;
+  blocking_issue_count?: number | null;
+  warning_issue_count?: number | null;
+  info_issue_count?: number | null;
 }
 
 export interface SystemRequirementSummary {
@@ -167,15 +171,28 @@ export async function loadDashboardData(
   const appIds = rawApps.map((a) => a.id);
   const docCountByApp = new Map<string, number>();
   const confirmedCountByApp = new Map<string, number>();
+  const latestCompletedRunByApp = new Map<
+    string,
+    {
+      id: string;
+      readiness_score: number | null;
+      overall_readiness: OverallReadiness;
+      is_stale: boolean;
+    }
+  >();
   const activeRunByApp = new Map<
     string,
     {
       id: string;
       readiness_score: number | null;
       overall_readiness: OverallReadiness;
+      is_stale: boolean;
     }
   >();
   const openIssuesByRun = new Map<string, number>();
+  const blockingIssuesByRun = new Map<string, number>();
+  const warningIssuesByRun = new Map<string, number>();
+  const infoIssuesByRun = new Map<string, number>();
   let migration0004Pending = false;
 
   if (appIds.length > 0) {
@@ -262,6 +279,14 @@ export async function loadDashboardData(
     }
 
     for (const run of runRows) {
+      if (run.status === "completed" && !latestCompletedRunByApp.has(run.application_id)) {
+        latestCompletedRunByApp.set(run.application_id, {
+          id: run.id,
+          readiness_score: run.readiness_score,
+          overall_readiness: run.overall_readiness,
+          is_stale: run.is_stale,
+        });
+      }
       if (
         !run.is_stale &&
         run.status === "completed" &&
@@ -271,6 +296,7 @@ export async function loadDashboardData(
           id: run.id,
           readiness_score: run.readiness_score,
           overall_readiness: run.overall_readiness,
+          is_stale: false,
         });
       }
     }
@@ -289,16 +315,34 @@ export async function loadDashboardData(
           user_review_status: string;
         }>
       ) {
-        const isOpen =
+        const unresolved =
           f.user_review_status !== "resolved" &&
-          f.user_review_status !== "dismissed" &&
-          (f.severity === "critical" ||
-            f.severity === "error" ||
-            f.severity === "warning");
-        if (isOpen) {
+          f.user_review_status !== "dismissed";
+        if (!unresolved) {
+          continue;
+        }
+        if (f.severity === "critical" || f.severity === "error") {
+          blockingIssuesByRun.set(
+            f.verification_run_id,
+            (blockingIssuesByRun.get(f.verification_run_id) ?? 0) + 1,
+          );
           openIssuesByRun.set(
             f.verification_run_id,
             (openIssuesByRun.get(f.verification_run_id) ?? 0) + 1,
+          );
+        } else if (f.severity === "warning") {
+          warningIssuesByRun.set(
+            f.verification_run_id,
+            (warningIssuesByRun.get(f.verification_run_id) ?? 0) + 1,
+          );
+          openIssuesByRun.set(
+            f.verification_run_id,
+            (openIssuesByRun.get(f.verification_run_id) ?? 0) + 1,
+          );
+        } else if (f.severity === "info") {
+          infoIssuesByRun.set(
+            f.verification_run_id,
+            (infoIssuesByRun.get(f.verification_run_id) ?? 0) + 1,
           );
         }
       }
@@ -307,6 +351,7 @@ export async function loadDashboardData(
 
   const applications: ApplicationSummary[] = rawApps.map((app) => {
     const activeRun = activeRunByApp.get(app.id) ?? null;
+    const latestRun = latestCompletedRunByApp.get(app.id) ?? null;
     return {
       ...app,
       application_type_name: typeNameById.get(app.application_type_id) ?? null,
@@ -317,8 +362,18 @@ export async function loadDashboardData(
       starter_template_count: templateCountByType.get(app.application_type_id) ?? 0,
       latest_readiness_score: activeRun?.readiness_score ?? null,
       latest_overall_readiness: activeRun?.overall_readiness ?? null,
+      latest_run_is_stale: latestRun ? latestRun.is_stale : null,
       open_issue_count: activeRun
         ? (openIssuesByRun.get(activeRun.id) ?? 0)
+        : null,
+      blocking_issue_count: activeRun
+        ? (blockingIssuesByRun.get(activeRun.id) ?? 0)
+        : null,
+      warning_issue_count: activeRun
+        ? (warningIssuesByRun.get(activeRun.id) ?? 0)
+        : null,
+      info_issue_count: activeRun
+        ? (infoIssuesByRun.get(activeRun.id) ?? 0)
         : null,
     };
   });

@@ -732,35 +732,53 @@ export function SmartDocumentChecklist({
       {/* Compact Preparation Journey Indicator (Enhancement 02) */}
       {journey ? <JourneyIndicator journey={journey} /> : null}
 
-      {/* Compact Progress Strip (unambiguous metrics) */}
-      <div className="space-y-1.5">
-        <LinearProgress
-          value={summary.uploadedConfirmed}
-          max={Math.max(1, summary.totalConfirmed)}
-          tone={
-            summary.totalConfirmed > 0 &&
-            summary.uploadedConfirmed === summary.totalConfirmed &&
-            !isRunStale
-              ? "ok"
-              : "electric"
-          }
-        />
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <span className="font-medium text-ink">
-            {summary.uploadedConfirmed} of {summary.totalConfirmed} confirmed
-            checklist items uploaded
+      {/* Compact Progress Strip (unambiguous metrics; omitted when zero confirmed) */}
+      {summary.totalConfirmed === 0 ? (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-info-border bg-info-bg px-3.5 py-2.5 text-xs"
+        >
+          <span className="text-ink">
+            <strong>Requirements not confirmed yet.</strong> Confirm
+            requirements before uploading documents or running readiness checks.
           </span>
-          <span className="font-mono text-[11px] text-ink-subtle tabular-nums">
-            {summary.verifiedDocumentsCount} verified
-            {summary.totalUploadedDocuments !== summary.uploadedConfirmed
-              ? ` · ${summary.totalUploadedDocuments} total files`
-              : ""}
-            {latestScore !== null
-              ? ` · Score ${latestScore}/100${isRunStale ? " (stale)" : ""}`
-              : ""}
-          </span>
+          <button
+            type="button"
+            onClick={() => onNavigateTab("requirements")}
+            className="font-semibold text-electric hover:underline"
+          >
+            Review requirements →
+          </button>
         </div>
-      </div>
+      ) : (
+        <div className="space-y-1.5">
+          <LinearProgress
+            value={summary.uploadedConfirmed}
+            max={summary.totalConfirmed}
+            tone={
+              summary.uploadedConfirmed === summary.totalConfirmed &&
+              !isRunStale
+                ? "ok"
+                : "electric"
+            }
+          />
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-medium text-ink">
+              {summary.uploadedConfirmed} of {summary.totalConfirmed} confirmed
+              checklist items uploaded
+            </span>
+            <span className="font-mono text-[11px] text-ink-subtle tabular-nums">
+              {summary.verifiedDocumentsCount} verified
+              {summary.totalUploadedDocuments !== summary.uploadedConfirmed
+                ? ` · ${summary.totalUploadedDocuments} total files`
+                : ""}
+              {latestScore !== null
+                ? ` · Score ${latestScore}/100${isRunStale ? " (stale)" : ""}`
+                : ""}
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Feedback Banner */}
       {banner ? (

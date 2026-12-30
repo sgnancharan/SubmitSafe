@@ -57,14 +57,38 @@ export function resolveResumeAction(
     return to("analysis", "Revalidate application");
   }
 
-  // Open issues reported on the active run
-  if ((app.open_issue_count ?? 0) > 0) {
-    return to("fixes", "Review identified issues");
-  }
+  const hasClassifiedCounts =
+    typeof app.blocking_issue_count === "number" ||
+    typeof app.warning_issue_count === "number";
+  const blocking = app.blocking_issue_count ?? 0;
+  const warnings = app.warning_issue_count ?? 0;
 
-  // Confirmed items still missing uploads
-  if (docCount < confirmed) {
-    return to("checklist", "Upload missing documents");
+  if (hasClassifiedCounts) {
+    if (blocking > 0) {
+      return to("fixes", "Review identified issues");
+    }
+    if (docCount < confirmed) {
+      return to("checklist", "Upload missing documents");
+    }
+    if (
+      app.latest_overall_readiness === "ready" &&
+      app.latest_run_is_stale === false
+    ) {
+      return to("analysis", "View latest report", false);
+    }
+    if (warnings > 0) {
+      return to("fixes", "Review warnings");
+    }
+  } else {
+    // Open issues reported on the active run (when severity breakdown unavailable)
+    if ((app.open_issue_count ?? 0) > 0) {
+      return to("fixes", "Review identified issues");
+    }
+
+    // Confirmed items still missing uploads
+    if (docCount < confirmed) {
+      return to("checklist", "Upload missing documents");
+    }
   }
 
   // Documents present without a completed fresh run
