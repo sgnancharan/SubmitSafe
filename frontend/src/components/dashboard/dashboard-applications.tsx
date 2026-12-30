@@ -110,6 +110,29 @@ export function DashboardApplications({
     "dashboard",
   );
 
+  // Sync Dashboard vs Applications view with URL query (`?view=applications`)
+  // so sidebar clicks, bookmarks, and browser Back/Forward all work cleanly.
+  React.useEffect(() => {
+    function readViewFromUrl() {
+      const params = new URLSearchParams(window.location.search);
+      setActiveNav(
+        params.get("view") === "applications" ? "applications" : "dashboard",
+      );
+    }
+    readViewFromUrl();
+    window.addEventListener("popstate", readViewFromUrl);
+    return () => window.removeEventListener("popstate", readViewFromUrl);
+  }, []);
+
+  function navigateSection(next: "dashboard" | "applications") {
+    setActiveNav(next);
+    const targetUrl =
+      next === "applications" ? "/dashboard?view=applications" : "/dashboard";
+    if (window.location.pathname + window.location.search !== targetUrl) {
+      window.history.pushState({ view: next }, "", targetUrl);
+    }
+  }
+
   const initials =
     displayName
       .split(/\s+/)
@@ -153,7 +176,7 @@ export function DashboardApplications({
         key: "applications",
         label: "Applications",
         icon: FolderKanban,
-        href: "#applications",
+        href: "/dashboard?view=applications",
       },
     ];
 
@@ -163,17 +186,17 @@ export function DashboardApplications({
           const Icon = item.icon;
           const isActive = activeNav === item.key;
           return (
-            <a
+            <button
               key={item.key}
-              href={item.href}
+              type="button"
               aria-current={isActive ? "page" : undefined}
               title={compact ? item.label : undefined}
               onClick={() => {
-                setActiveNav(item.key);
+                navigateSection(item.key);
                 closeDrawer?.();
               }}
               className={cn(
-                "flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium ss-transition",
+                "flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium ss-transition",
                 compact && "justify-center px-2",
                 isActive
                   ? "bg-electric-tint font-semibold text-electric"
@@ -182,7 +205,7 @@ export function DashboardApplications({
             >
               <Icon className="size-4 shrink-0" aria-hidden="true" />
               {!compact ? <span>{item.label}</span> : null}
-            </a>
+            </button>
           );
         })}
       </nav>
@@ -190,17 +213,17 @@ export function DashboardApplications({
   }
 
   return (
-    <div className="flex min-h-screen w-full bg-background text-foreground">
+    <div className="flex min-h-dvh w-full bg-background text-foreground lg:h-dvh lg:overflow-hidden">
       {/* Left Desktop Collapsible Sidebar (matches WorkspaceShell) */}
       <aside
         className={cn(
-          "sticky top-0 hidden h-screen shrink-0 flex-col border-r border-rule bg-card transition-[width] duration-200 ease-[var(--ease-porcelain)] lg:flex",
+          "hidden h-full shrink-0 flex-col overflow-hidden border-r border-rule bg-card transition-[width] duration-200 ease-[var(--ease-porcelain)] lg:flex",
           sidebarCollapsed ? "w-[72px]" : "w-[228px]",
         )}
       >
         <div
           className={cn(
-            "flex h-16 items-center border-b border-rule px-4",
+            "flex h-16 shrink-0 items-center border-b border-rule px-4",
             sidebarCollapsed ? "justify-center" : "justify-between",
           )}
         >
@@ -229,8 +252,8 @@ export function DashboardApplications({
           ) : null}
         </div>
 
-        <div className="flex flex-1 flex-col justify-between p-3">
-          <div className="space-y-3">
+        <div className="flex min-h-0 flex-1 flex-col justify-between p-3">
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto">
             {sidebarCollapsed ? (
               <button
                 type="button"
@@ -244,7 +267,7 @@ export function DashboardApplications({
             {renderNavItems(sidebarCollapsed)}
           </div>
 
-          <div className="space-y-2 border-t border-rule pt-3">
+          <div className="shrink-0 space-y-2 border-t border-rule pt-3">
             <div
               className={cn(
                 "flex items-center gap-2.5 rounded-lg px-2 py-1.5",
@@ -280,9 +303,9 @@ export function DashboardApplications({
       </aside>
 
       {/* Main Column */}
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col lg:h-full lg:overflow-hidden">
         {/* Mobile Header */}
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-rule bg-card/95 px-4 backdrop-blur-sm lg:hidden">
+        <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-rule bg-card/95 px-4 backdrop-blur-sm lg:hidden">
           <div className="flex items-center gap-2.5">
             <button
               type="button"
@@ -307,24 +330,32 @@ export function DashboardApplications({
           </button>
         </header>
 
-        <main className="mx-auto flex w-full max-w-[1100px] flex-1 flex-col gap-7 px-4 py-6 sm:px-6 lg:px-8 lg:py-9">
-          {/* Welcome Header */}
-          <section className="flex flex-col gap-4 border-b border-rule pb-6 sm:flex-row sm:items-end sm:justify-between">
-            <div className="space-y-1.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <StatusPill tone="ok" showDot>
-                  Verified session
-                </StatusPill>
-              </div>
-              <h1 className="text-3xl font-bold tracking-[-0.03em] text-ink sm:text-[34px]">
-                {firstName ? `Welcome back, ` : "Your "}
-                <span className="font-serif text-[1.1em] font-normal italic text-electric">
-                  {firstName ? `${firstName}` : "applications"}
-                </span>
+        <main className="min-h-0 flex-1 lg:overflow-y-auto">
+        <div className="mx-auto flex w-full max-w-[1100px] flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+          {/* Header (adapts cleanly to Dashboard vs Applications management view) */}
+          <section className="flex flex-col gap-4 border-b border-rule pb-5 sm:flex-row sm:items-end sm:justify-between">
+            <div className="space-y-1">
+              <h1 className="text-3xl font-bold tracking-[-0.03em] text-ink sm:text-[32px]">
+                {activeNav === "applications" ? (
+                  <>
+                    Your{" "}
+                    <span className="font-serif text-[1.1em] font-normal italic text-electric">
+                      applications
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    {firstName ? `Welcome back, ` : "Your "}
+                    <span className="font-serif text-[1.1em] font-normal italic text-electric">
+                      {firstName ? `${firstName}` : "applications"}
+                    </span>
+                  </>
+                )}
               </h1>
               <p className="max-w-xl text-sm leading-relaxed text-ink-muted">
-                Organize your required documents, confirm official rules, and
-                review deterministic readiness checks before submitting.
+                {activeNav === "applications"
+                  ? "Search, filter, sort, and open any application checklist or readiness review."
+                  : "Organize your required documents, confirm official rules, and review deterministic readiness checks before submitting."}
               </p>
             </div>
 
@@ -632,6 +663,7 @@ export function DashboardApplications({
               )}
             </section>
           )}
+        </div>
         </main>
       </div>
 

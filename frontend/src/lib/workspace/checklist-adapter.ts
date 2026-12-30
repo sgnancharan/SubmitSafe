@@ -62,6 +62,7 @@ export interface Migration0008RequirementFields {
   validity_guidance?: string | null;
   official_source_url?: string | null;
   provenance_status?: string | null;
+  requirement_template_id?: string | null;
 }
 
 export type SystemRequirementInput = SystemRequirementSummary &
@@ -108,16 +109,22 @@ export interface ChecklistSummaryViewModel {
   /** Authoritative confirmed requirements that participate in readiness checks. */
   confirmedItems: ChecklistItemViewModel[];
   /**
-   * Starter template guidance labeled `starter_unverified`.
-   * Displayed separately as non-authoritative guidance and NEVER counted as
-   * mandatory verified requirements.
+   * Starter template guidance labeled `starter_unverified` (display-deduplicated
+   * against equivalent confirmed requirements by template ID or exact
+   * `required_document_type`, never by fuzzy title).
    */
   starterGuidanceItems: ChecklistItemViewModel[];
+  /** Count of redundant starter templates suppressed from display only. */
+  suppressedStarterCount: number;
   /** AI-proposed drafts (`ai_proposed`) awaiting explicit confirmation. */
   proposedItems: ChecklistItemViewModel[];
   excludedItems: ChecklistItemViewModel[];
   totalConfirmed: number;
   uploadedConfirmed: number;
+  confirmedMandatoryTotal: number;
+  confirmedMandatoryUploaded: number;
+  verifiedDocumentsCount: number;
+  totalUploadedDocuments: number;
   readyConfirmed: number;
   needsActionConfirmed: number;
   missingConfirmed: number;
@@ -468,12 +475,73 @@ export function buildChecklistViewModel(params: {
     }
   }
 
+  // Display-level safe deduplication: suppress `starter_unverified` templates ONLY
+  // when an equivalent confirmed requirement exists by exact template ID or exact
+  // normalized `required_document_type` (never fuzzy display-title matching).
+  const confirmedTemplateIds = new Set<string>();
+  const confirmedDocumentTypes = new Set<string>();
+  for (const req of params.applicationRequirements) {
+    if (req.status !== "confirmed") continue;
+    if (typeof req.requirement_template_id === "string" && req.requirement_template_id.trim()) {
+      confirmedTemplateIds.add(req.requirement_template_id.trim());
+    }
+    const normType = req.required_document_type.trim().toLowerCase();
+    if (normType && normType !== "unknown") {
+      confirmedDocumentTypes.add(normType);
+    }
+  }
+  for (const item of confirmedItems) {
+    if (item.source === "system_template") {
+      confirmedTemplateIds.add(item.id.replace(/^tpl:/, ""));
+    }
+    const normType = item.requiredDocumentType.trim().toLowerCase();
+    if (normType && normType !== "unknown") {
+      confirmedDocumentTypes.add(normType);
+    }
+  }
+
+  const dedupedStarterItems: ChecklistItemViewModel[] = [];
+  let suppressedStarterCount = 0;
+  for (const starter of starterGuidanceItems) {
+    const rawTplId = starter.id.replace(/^tpl:/, "");
+    const normType = starter.requiredDocumentType.trim().toLowerCase();
+    const matchedById = confirmedTemplateIds.has(rawTplId);
+    const matchedByExactType =
+      normType.length > 0 &&
+      normType !== "unknown" &&
+      confirmedDocumentTypes.has(normType);
+    if (matchedById || matchedByExactType) {
+      suppressedStarterCount += 1;
+    } else {
+      dedupedStarterItems.push(starter);
+    }
+  }
+
   const uploadedConfirmed = confirmedItems.filter(
+    (i) => i.matchedDocument !== null,
+  ).length;
+  const confirmedMandatory = confirmedItems.filter(
+    (i) => i.mandatoryStatus === "required",
+  );
+  const confirmedMandatoryUploaded = confirmedMandatory.filter(
     (i) => i.matchedDocument !== null,
   ).length;
   const readyConfirmed = confirmedItems.filter(
     (i) => i.status === "ready",
   ).length;
+  const verifiedDocumentsCount = hasFreshCompletedRun
+    ? params.documents.filter((d) => {
+        if (d.processing_status !== "extracted") return false;
+        const hasBlocking = relevantFindings.some(
+          (f) =>
+            f.document_id === d.id &&
+            f.user_review_status !== "resolved" &&
+            f.user_review_status !== "dismissed" &&
+            (f.severity === "critical" || f.severity === "error"),
+        );
+        return !hasBlocking;
+      }).length
+    : 0;
   const needsActionConfirmed = confirmedItems.filter(
     (i) => i.status === "needs_correction" || i.status === "unable_to_verify",
   ).length;
@@ -483,11 +551,16 @@ export function buildChecklistViewModel(params: {
 
   return {
     confirmedItems,
-    starterGuidanceItems,
+    starterGuidanceItems: dedupedStarterItems,
+    suppressedStarterCount,
     proposedItems,
     excludedItems,
     totalConfirmed: confirmedItems.length,
     uploadedConfirmed,
+    confirmedMandatoryTotal: confirmedMandatory.length,
+    confirmedMandatoryUploaded,
+    verifiedDocumentsCount,
+    totalUploadedDocuments: params.documents.length,
     readyConfirmed,
     needsActionConfirmed,
     missingConfirmed,

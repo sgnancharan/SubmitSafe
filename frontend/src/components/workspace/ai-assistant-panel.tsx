@@ -4,7 +4,6 @@ import {
   ArrowUp,
   PanelRightClose,
   RefreshCw,
-  Sparkles,
   X,
 } from "lucide-react";
 import * as React from "react";
@@ -13,7 +12,6 @@ import {
   AssistantPromptChips,
   AssistantStatusNotice,
   AssistantUserMessage,
-  StatusPill,
 } from "@/components/design-system";
 import { AssistantProvenanceResponse } from "@/components/workspace/assistant-provenance-response";
 import {
@@ -27,33 +25,31 @@ interface AiAssistantPanelProps {
   applicationTitle: string;
   missingCount: number;
   needsActionCount: number;
-  /** Optional externally managed conversation history once live endpoint is wired. */
+  /** Current workspace counts used strictly to flag when a reply's snapshot is older. */
+  currentUploadedCount?: number;
+  currentConfirmedCount?: number;
   conversation?: AssistantConversationTurn[];
-  /** Explicit service state — defaults to honest `backend_unavailable`. */
   serviceState?: AssistantServiceState;
-  /** Optional send handler once `POST /functions/v1/assistant` deployment is confirmed. */
   onSendMessage?: (text: string) => void;
-  /** Optional retry handler. */
   onRetry?: () => void;
-  /** Desktop collapse callback. */
   onCollapse?: () => void;
-  /** Render inside a mobile bottom sheet overlay. */
   variant?: "rail" | "sheet";
   onCloseSheet?: () => void;
 }
 
 /**
- * Contextual SUBMITSAFE AI Assistant companion panel.
+ * Compact, conversational SUBMITSAFE AI Assistant companion panel.
  *
- * Types align to `origin/backend-dev` commit `7169dc5` (`contracts/types.ts` &
- * `contracts/openapi.yaml`). Remote deployment of `POST /functions/v1/assistant`
- * is not yet confirmed, so this panel defaults honestly to `backend_unavailable`
- * and never calls Gemini directly from the browser.
+ * Defaults honestly to `backend_unavailable` until remote deployment of
+ * `POST /functions/v1/assistant` is confirmed. Never rewrites backend
+ * response snapshots — instead flags when workspace state changed afterward.
  */
 export function AiAssistantPanel({
   applicationTitle,
   missingCount,
   needsActionCount,
+  currentUploadedCount,
+  currentConfirmedCount,
   conversation,
   serviceState = "backend_unavailable",
   onSendMessage,
@@ -71,21 +67,26 @@ export function AiAssistantPanel({
   >([]);
   const [localState, setLocalState] =
     React.useState<AssistantServiceState>(serviceState);
+  const endRef = React.useRef<HTMLDivElement>(null);
 
   const turns = conversation ?? localTurns;
   const effectiveState = conversation ? serviceState : localState;
 
+  React.useEffect(() => {
+    if (turns.length > 0) {
+      endRef.current?.scrollIntoView({ block: "end", behavior: "smooth" });
+    }
+  }, [turns.length]);
+
   const prompts = React.useMemo(() => {
     const items: string[] = [];
     if (missingCount > 0) {
-      items.push("What documents should I upload next?");
-    }
-    if (needsActionCount > 0) {
-      items.push("How can I resolve flagged issues safely?");
+      items.push("What should I upload next?");
+    } else if (needsActionCount > 0) {
+      items.push("How can I fix flagged issues safely?");
     }
     items.push("Where can I get my income certificate?");
-    items.push("What is verified vs starter guidance?");
-    return items.slice(0, 3);
+    return items.slice(0, 2);
   }, [missingCount, needsActionCount]);
 
   function handleSend(text: string) {
@@ -121,22 +122,22 @@ export function AiAssistantPanel({
   return (
     <div
       className={cn(
-        "flex h-full flex-col bg-card",
+        "flex h-full min-h-0 flex-col bg-card",
         variant === "rail"
-          ? "rounded-xl border border-rule-strong shadow-[var(--shadow-paper)]"
+          ? "rounded-xl border border-rule shadow-[var(--shadow-paper)]"
           : "rounded-t-2xl border-t border-rule-strong shadow-[var(--shadow-sheet)]",
       )}
     >
-      {/* Header */}
-      <div className="flex items-center justify-between gap-2 border-b border-rule px-4 py-3.5">
+      {/* Pinned Header */}
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-rule px-4 py-3">
         <div className="flex min-w-0 items-center gap-2">
           <span
             aria-hidden="true"
-            className="size-2.5 shrink-0 rounded-full bg-electric"
+            className="size-2 shrink-0 rounded-full bg-electric"
           />
           <div className="min-w-0">
-            <h2 className="truncate text-sm font-bold text-ink">
-              AI Assistant
+            <h2 className="truncate text-[13.5px] font-bold text-ink">
+              Assistant
             </h2>
             <p className="truncate text-[11px] text-ink-subtle">
               {applicationTitle}
@@ -150,7 +151,7 @@ export function AiAssistantPanel({
               type="button"
               onClick={onCollapse}
               aria-label="Collapse AI Assistant panel"
-              className="grid size-7 place-items-center rounded-md border border-transparent text-ink-subtle ss-transition hover:border-rule hover:bg-porcelain hover:text-ink"
+              className="grid size-7 place-items-center rounded-md text-ink-subtle ss-transition hover:bg-porcelain hover:text-ink"
             >
               <PanelRightClose className="size-4" aria-hidden="true" />
             </button>
@@ -168,43 +169,50 @@ export function AiAssistantPanel({
         </div>
       </div>
 
-      {/* Body */}
-      <div className="flex flex-1 flex-col gap-3.5 overflow-y-auto px-4 py-4">
+      {/* Independently Scrollable Conversation */}
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3.5">
         {turns.length === 0 ? (
-          <div className="space-y-2 rounded-xl border border-rule bg-porcelain p-3.5 text-xs leading-relaxed text-ink-muted">
-            <div className="flex items-center gap-1.5 font-semibold text-ink">
-              <Sparkles className="size-3.5 text-electric" aria-hidden="true" />
-              <span>Provenance-separated guidance</span>
-            </div>
-            <p>
-              Answers separate confirmed facts, verified official guidance,
-              unverified starter guidance, AI suggestions, and items that cannot
-              be verified.
+          <div className="space-y-3">
+            <p className="text-[12.5px] leading-relaxed text-ink-muted">
+              Ask about required documents, where to obtain them, or how to fix
+              flagged issues safely.
             </p>
+            <div className="space-y-1.5">
+              <span className="text-[11px] font-medium text-ink-subtle">
+                Try asking
+              </span>
+              <AssistantPromptChips prompts={prompts} onSelect={handleSend} />
+            </div>
           </div>
-        ) : null}
-
-        <div className="space-y-2">
-          <span className="font-mono text-[10px] uppercase tracking-[0.06em] text-ink-subtle">
-            Suggested questions
-          </span>
-          <AssistantPromptChips prompts={prompts} onSelect={handleSend} />
-        </div>
-
-        {turns.length > 0 ? (
+        ) : (
           <div className="space-y-3" aria-label="Conversation history">
-            {turns.map((turn) =>
-              turn.role === "user" && turn.userText ? (
-                <AssistantUserMessage key={turn.id} text={turn.userText} />
-              ) : turn.assistantResponse ? (
-                <AssistantProvenanceResponse
-                  key={turn.id}
-                  response={turn.assistantResponse}
-                />
-              ) : null,
-            )}
+            {turns.map((turn) => {
+              if (turn.role === "user" && turn.userText) {
+                return (
+                  <AssistantUserMessage key={turn.id} text={turn.userText} />
+                );
+              }
+              if (turn.assistantResponse) {
+                const ctx = turn.assistantResponse.contextSummary;
+                const snapshotStale = Boolean(
+                  ctx &&
+                    ((currentUploadedCount !== undefined &&
+                      ctx.uploadedDocumentCount !== currentUploadedCount) ||
+                      (currentConfirmedCount !== undefined &&
+                        ctx.confirmedRequirementCount !== currentConfirmedCount)),
+                );
+                return (
+                  <AssistantProvenanceResponse
+                    key={turn.id}
+                    response={turn.assistantResponse}
+                    snapshotStale={snapshotStale}
+                  />
+                );
+              }
+              return null;
+            })}
           </div>
-        ) : null}
+        )}
 
         {effectiveState !== "idle" ? (
           <AssistantStatusNotice
@@ -219,16 +227,6 @@ export function AiAssistantPanel({
           />
         ) : null}
 
-        <div className="rounded-lg border border-rule bg-porcelain-subtle px-3 py-2 text-[11px] text-ink-subtle">
-          <StatusPill tone="neutral" className="mb-1.5">
-            Safety rule
-          </StatusPill>
-          <p className="leading-relaxed">
-            Official links appear only when backed by verified provenance. Never
-            alter official identity records or certificates.
-          </p>
-        </div>
-
         {!conversation && localTurns.length > 0 ? (
           <button
             type="button"
@@ -236,21 +234,23 @@ export function AiAssistantPanel({
               setLocalTurns([]);
               setLocalState("backend_unavailable");
             }}
-            className="inline-flex w-fit items-center gap-1.5 text-xs font-medium text-ink-muted ss-transition hover:text-ink"
+            className="inline-flex w-fit items-center gap-1.5 text-[11.5px] font-medium text-ink-muted ss-transition hover:text-ink"
           >
             <RefreshCw className="size-3" aria-hidden="true" />
-            Clear preview history
+            Clear history
           </button>
         ) : null}
+
+        <div ref={endRef} />
       </div>
 
-      {/* Composer */}
+      {/* Pinned Compact Composer */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
           handleSend(draft);
         }}
-        className="border-t border-rule bg-porcelain-subtle p-3"
+        className="shrink-0 border-t border-rule bg-card p-3"
       >
         <label
           htmlFor={`workspace-assistant-input-${variant}`}
@@ -258,7 +258,7 @@ export function AiAssistantPanel({
         >
           Ask a question about your application checklist
         </label>
-        <div className="flex items-center gap-2 rounded-lg border border-rule-strong bg-card px-2.5 py-1.5 focus-within:border-electric focus-within:ring-3 focus-within:ring-electric-tint">
+        <div className="flex items-center gap-2 rounded-lg border border-rule-strong bg-porcelain px-2.5 py-1.5 focus-within:border-electric focus-within:bg-card focus-within:ring-2 focus-within:ring-electric-tint">
           <input
             id={`workspace-assistant-input-${variant}`}
             type="text"
@@ -271,7 +271,7 @@ export function AiAssistantPanel({
               }
             }}
             placeholder="Ask a question..."
-            className="min-w-0 flex-1 bg-transparent text-sm text-ink placeholder:text-ink-subtle outline-none"
+            className="min-w-0 flex-1 bg-transparent text-[13px] text-ink placeholder:text-ink-subtle outline-none"
           />
           <button
             type="submit"
@@ -287,9 +287,8 @@ export function AiAssistantPanel({
             {validationError}
           </p>
         ) : (
-          <p className="mt-1.5 px-0.5 text-[10px] text-ink-subtle">
-            Live assistant awaits remote deployment of{" "}
-            <code className="font-mono">POST /functions/v1/assistant</code>.
+          <p className="mt-1 px-0.5 text-[10px] text-ink-subtle">
+            Never alter official IDs. Verified links only.
           </p>
         )}
       </form>

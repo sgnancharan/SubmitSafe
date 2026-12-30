@@ -230,6 +230,63 @@ describe("buildChecklistViewModel", () => {
     assert.equal(vm.excludedItems.length, 1);
     assert.equal(vm.excludedItems[0].provenance, "rejected");
   });
+
+  it("safely deduplicates starter templates matching exact confirmed document type while preserving distinct ones", () => {
+    const dupStarter: SystemRequirementInput = {
+      ...SYS_TPL,
+      id: "tpl-dup-income",
+      code: "starter_income_dup",
+      title: "Income certificate (starter copy)",
+      required_document_type: "income_certificate",
+      provenance_status: "starter_unverified",
+      source_verified_at: null,
+    };
+    const distinctStarter: SystemRequirementInput = {
+      ...SYS_TPL,
+      id: "tpl-distinct-domicile",
+      code: "starter_domicile",
+      title: "Income certificate alternative", // similar title, different doc type — must NOT be suppressed
+      required_document_type: "domicile_certificate",
+      provenance_status: "starter_unverified",
+      source_verified_at: null,
+    };
+    const confirmedIncome: ApplicationRequirementInput = {
+      id: "req-inc-confirmed",
+      application_id: "app-1",
+      source_document_id: null,
+      code: "income_confirmed",
+      title: "Annual household income proof",
+      description: "Confirmed requirement.",
+      required_document_type: "income_certificate",
+      validation_rules: {},
+      source_reference: null,
+      status: "confirmed",
+      provenance_status: "user_confirmed",
+      is_mandatory: true,
+      confirmed_at: "2026-12-29T10:00:00Z",
+      created_at: "2026-12-29T10:00:00Z",
+      updated_at: "2026-12-29T10:00:00Z",
+    };
+
+    const vm = buildChecklistViewModel({
+      systemTemplates: [dupStarter, distinctStarter],
+      applicationRequirements: [confirmedIncome],
+      documents: [DOC_READY],
+      verificationRuns: [FRESH_RUN],
+      latestFindings: [],
+    });
+
+    assert.equal(vm.suppressedStarterCount, 1);
+    assert.equal(vm.starterGuidanceItems.length, 1);
+    assert.equal(
+      vm.starterGuidanceItems[0].requiredDocumentType,
+      "domicile_certificate",
+    );
+    assert.equal(vm.confirmedMandatoryTotal, 1);
+    assert.equal(vm.confirmedMandatoryUploaded, 0);
+    assert.equal(vm.totalUploadedDocuments, 1);
+    assert.equal(vm.verifiedDocumentsCount, 1);
+  });
 });
 
 describe("formatAcceptedFormats", () => {

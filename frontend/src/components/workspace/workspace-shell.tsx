@@ -1,13 +1,11 @@
 "use client";
 
 import {
-  Files,
   FolderKanban,
   LayoutDashboard,
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
-  Settings,
   Sparkles,
   X,
 } from "lucide-react";
@@ -17,11 +15,11 @@ import { cn } from "cn";
 import { SignOutButton } from "@/components/dashboard/sign-out-button";
 import { BrandMark } from "@/components/design-system";
 
-export type ShellNavKey = "dashboard" | "applications" | "documents" | "settings";
+export type ShellNavKey = "dashboard" | "applications";
 
 interface WorkspaceShellProps {
   activeNav: ShellNavKey;
-  onSelectNav: (key: ShellNavKey) => void;
+  onSelectNav?: (key: ShellNavKey) => void;
   userLabel?: string;
   userEmail?: string | null;
   assistantPanel?: React.ReactNode;
@@ -37,12 +35,15 @@ const NAV_ITEMS: readonly {
   key: ShellNavKey;
   label: string;
   icon: typeof LayoutDashboard;
-  href?: string;
+  href: string;
 }[] = [
   { key: "dashboard", label: "Dashboard", icon: LayoutDashboard, href: "/dashboard" },
-  { key: "applications", label: "Applications", icon: FolderKanban },
-  { key: "documents", label: "Documents", icon: Files },
-  { key: "settings", label: "Settings", icon: Settings },
+  {
+    key: "applications",
+    label: "Applications",
+    icon: FolderKanban,
+    href: "/dashboard?view=applications",
+  },
 ];
 
 export function WorkspaceShell({
@@ -94,36 +95,21 @@ export function WorkspaceShell({
               : "text-ink-muted hover:bg-porcelain-recessed hover:text-ink",
           );
 
-          if (item.href && item.key === "dashboard") {
-            return (
-              <Link
-                key={item.key}
-                href={item.href}
-                onClick={closeDrawer}
-                title={compact ? item.label : undefined}
-                className={sharedClasses}
-              >
-                <Icon className="size-4 shrink-0" aria-hidden="true" />
-                {!compact ? <span>{item.label}</span> : null}
-              </Link>
-            );
-          }
-
           return (
-            <button
+            <Link
               key={item.key}
-              type="button"
+              href={item.href}
               aria-current={isActive ? "page" : undefined}
               title={compact ? item.label : undefined}
               onClick={() => {
-                onSelectNav(item.key);
+                onSelectNav?.(item.key);
                 closeDrawer?.();
               }}
-              className={cn(sharedClasses, "w-full text-left")}
+              className={sharedClasses}
             >
               <Icon className="size-4 shrink-0" aria-hidden="true" />
               {!compact ? <span>{item.label}</span> : null}
-            </button>
+            </Link>
           );
         })}
       </nav>
@@ -131,17 +117,17 @@ export function WorkspaceShell({
   }
 
   return (
-    <div className="flex min-h-screen w-full bg-background text-foreground">
-      {/* Left Desktop Navigation Sidebar */}
+    <div className="flex min-h-dvh w-full bg-background text-foreground lg:h-dvh lg:overflow-hidden">
+      {/* Left Desktop Navigation Sidebar (stationary within viewport) */}
       <aside
         className={cn(
-          "sticky top-0 hidden h-screen shrink-0 flex-col border-r border-rule bg-card transition-[width] duration-200 ease-[var(--ease-porcelain)] lg:flex",
+          "hidden h-full shrink-0 flex-col overflow-hidden border-r border-rule bg-card transition-[width] duration-200 ease-[var(--ease-porcelain)] lg:flex",
           sidebarCollapsed ? "w-[72px]" : "w-[228px]",
         )}
       >
         <div
           className={cn(
-            "flex h-16 items-center border-b border-rule px-4",
+            "flex h-16 shrink-0 items-center border-b border-rule px-4",
             sidebarCollapsed ? "justify-center" : "justify-between",
           )}
         >
@@ -171,8 +157,8 @@ export function WorkspaceShell({
           ) : null}
         </div>
 
-        <div className="flex flex-1 flex-col justify-between p-3">
-          <div className="space-y-3">
+        <div className="flex min-h-0 flex-1 flex-col justify-between p-3">
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto">
             {sidebarCollapsed ? (
               <button
                 type="button"
@@ -186,7 +172,7 @@ export function WorkspaceShell({
             {renderNavList(sidebarCollapsed)}
           </div>
 
-          <div className="space-y-2 border-t border-rule pt-3">
+          <div className="shrink-0 space-y-2 border-t border-rule pt-3">
             <div
               className={cn(
                 "flex items-center gap-2.5 rounded-lg px-2 py-1.5",
@@ -222,9 +208,9 @@ export function WorkspaceShell({
       </aside>
 
       {/* Main Content Area + Right Assistant Rail */}
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col lg:h-full lg:overflow-hidden">
         {/* Mobile / Tablet Header */}
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-rule bg-card/95 px-4 backdrop-blur-sm lg:hidden">
+        <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-rule bg-card/95 px-4 backdrop-blur-sm lg:hidden">
           <div className="flex items-center gap-2.5">
             <button
               type="button"
@@ -252,21 +238,23 @@ export function WorkspaceShell({
           ) : null}
         </header>
 
-        {/* Three-column interior layout */}
-        <div className="mx-auto flex w-full max-w-[1280px] flex-1 gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
-          <main className="min-w-0 flex-1">{children}</main>
+        {/* Three-column viewport-constrained layout */}
+        <div className="mx-auto flex min-h-0 w-full max-w-[1320px] flex-1 gap-6 px-4 py-5 sm:px-6 lg:overflow-hidden lg:px-7 lg:py-0">
+          <main className="min-h-0 min-w-0 flex-1 lg:overflow-y-auto lg:py-6 lg:pr-1">
+            {children}
+          </main>
 
-          {/* Desktop Right Contextual AI Assistant Rail */}
+          {/* Desktop Right Contextual AI Assistant Rail (stationary, independent scroll) */}
           {assistantPanel ? (
             assistantOpen ? (
               <aside
                 aria-label="AI Assistant panel"
-                className="sticky top-8 hidden h-[calc(100vh-4rem)] w-[310px] shrink-0 xl:block"
+                className="hidden h-full min-h-0 w-[320px] shrink-0 overflow-hidden py-6 xl:block"
               >
                 {assistantPanel}
               </aside>
             ) : (
-              <div className="sticky top-8 hidden h-fit shrink-0 xl:block">
+              <div className="hidden h-fit shrink-0 py-6 xl:block">
                 <button
                   type="button"
                   onClick={() => onToggleAssistant(true)}

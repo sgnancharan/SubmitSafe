@@ -11,10 +11,7 @@ import { DocumentsPanel } from "@/components/workspace/documents-panel";
 import { RequirementsPanel } from "@/components/workspace/requirements-panel";
 import { SmartDocumentChecklist } from "@/components/workspace/smart-document-checklist";
 import { SmartFixCenter } from "@/components/workspace/smart-fix-center";
-import {
-  type ShellNavKey,
-  WorkspaceShell,
-} from "@/components/workspace/workspace-shell";
+import { WorkspaceShell } from "@/components/workspace/workspace-shell";
 import { buildChecklistViewModel } from "@/lib/workspace/checklist-adapter";
 import type { WorkspaceBootstrapData } from "@/lib/workspace/server-queries";
 
@@ -67,23 +64,6 @@ export function ApplicationWorkspace({
     router.refresh();
   }
 
-  function handleSidebarNav(key: ShellNavKey) {
-    if (key === "documents") {
-      setActiveTab("documents");
-    } else if (key === "settings") {
-      setActiveTab("settings");
-    } else {
-      setActiveTab("checklist");
-    }
-  }
-
-  const sidebarActive: ShellNavKey =
-    activeTab === "documents"
-      ? "documents"
-      : activeTab === "settings"
-        ? "settings"
-        : "applications";
-
   const tabs: Array<{ id: WorkspaceTab; label: string; count?: number }> = [
     {
       id: "checklist",
@@ -97,11 +77,13 @@ export function ApplicationWorkspace({
       count:
         checklistSummary.totalConfirmed + checklistSummary.proposedItems.length,
     },
-    { id: "analysis", label: "Readiness" },
+    { id: "analysis", label: "Readiness Report" },
     {
       id: "fixes",
       label: "Smart Fix",
-      count: data.latestFindings.length,
+      count: data.latestFindings.filter(
+        (f) => f.user_review_status !== "resolved" && f.user_review_status !== "dismissed",
+      ).length,
     },
   ];
 
@@ -110,6 +92,8 @@ export function ApplicationWorkspace({
       applicationTitle={data.application.title}
       missingCount={checklistSummary.missingConfirmed}
       needsActionCount={checklistSummary.needsActionConfirmed}
+      currentUploadedCount={data.documents.length}
+      currentConfirmedCount={checklistSummary.totalConfirmed}
       variant="rail"
       onCollapse={() => setAssistantOpen(false)}
       onCloseSheet={() => setMobileAssistantOpen(false)}
@@ -121,6 +105,8 @@ export function ApplicationWorkspace({
       applicationTitle={data.application.title}
       missingCount={checklistSummary.missingConfirmed}
       needsActionCount={checklistSummary.needsActionConfirmed}
+      currentUploadedCount={data.documents.length}
+      currentConfirmedCount={checklistSummary.totalConfirmed}
       variant="sheet"
       onCollapse={() => setAssistantOpen(false)}
       onCloseSheet={() => setMobileAssistantOpen(false)}
@@ -129,8 +115,7 @@ export function ApplicationWorkspace({
 
   return (
     <WorkspaceShell
-      activeNav={sidebarActive}
-      onSelectNav={handleSidebarNav}
+      activeNav="applications"
       userLabel={userLabel}
       userEmail={userEmail}
       assistantPanel={assistantRailElement}
@@ -215,6 +200,18 @@ export function ApplicationWorkspace({
             applicationStatus={data.application.status}
             summary={checklistSummary}
             latestScore={activeRun?.readiness_score ?? null}
+            isRunStale={Boolean(activeRun?.is_stale)}
+            hasActiveRun={Boolean(activeRun)}
+            blockingFindingsCount={
+              activeRun && !activeRun.is_stale
+                ? data.latestFindings.filter(
+                    (f) =>
+                      f.user_review_status !== "resolved" &&
+                      f.user_review_status !== "dismissed" &&
+                      (f.severity === "critical" || f.severity === "error"),
+                  ).length
+                : 0
+            }
             onRefresh={refreshWorkspace}
             onNavigateTab={(t) => setActiveTab(t)}
             onOpenMobileAssistant={() => setMobileAssistantOpen(true)}
