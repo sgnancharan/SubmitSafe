@@ -8,6 +8,7 @@ import {
   computeCheckSummary,
   deriveDisplayedReadiness,
   filterAndSortFindings,
+  formatDocumentActionError,
   formatRevalidationError,
   maskSensitiveIdentifier,
   resolveCrossDocumentEvidence,
@@ -170,6 +171,80 @@ describe("formatRevalidationError", () => {
       assert.ok(mapped.title.length > 0);
       assert.ok(mapped.message.length > 0);
     }
+
+    const unconfirmed = formatRevalidationError(
+      new EdgeFunctionError(422, {
+        code: "UNCONFIRMED_REQUIREMENTS",
+        message: "Confirm first",
+      }),
+    );
+    assert.equal(unconfirmed.title, "Unconfirmed requirements pending");
+    assert.equal(unconfirmed.retryable, false);
+
+    const rate = formatRevalidationError(
+      new EdgeFunctionError(429, {
+        code: "RATE_LIMITED",
+        message: "Slow down",
+        details: { retryAfterSeconds: 22 },
+      }),
+    );
+    assert.equal(rate.retryable, true);
+    assert.match(rate.message, /22 seconds/);
+
+    const spoof = formatRevalidationError(
+      new EdgeFunctionError(415, {
+        code: "UNSUPPORTED_MEDIA_TYPE",
+        message: "Mismatch",
+      }),
+    );
+    assert.equal(spoof.retryable, false);
+
+    for (const code of [
+      "DOCUMENT_DELETING",
+      "DELETION_IN_PROGRESS",
+      "DELETION_LOCK_LOST",
+      "STORAGE_CLEANUP_PENDING",
+      "STORAGE_CLEANUP_FAILED",
+      "RATE_LIMIT_UNAVAILABLE",
+    ]) {
+      const mapped = formatRevalidationError(
+        new EdgeFunctionError(code.startsWith("STORAGE_") || code.startsWith("RATE_") ? 503 : 409, {
+          code,
+          message: code,
+        }),
+      );
+      assert.equal(mapped.retryable, true, `Expected ${code} retryable`);
+      assert.notEqual(mapped.title, "Verification could not complete");
+    }
+  });
+});
+
+describe("formatDocumentActionError", () => {
+  it("keeps local upload/validation errors distinct from Edge verification errors", () => {
+    const localReplace = formatDocumentActionError(
+      new Error("File exceeds the 15 MiB Edge processing limit."),
+      "replace",
+    );
+    assert.equal(localReplace.title, "Document replacement failed");
+    assert.equal(localReplace.retryable, false);
+    assert.match(localReplace.message, /15 MiB/);
+
+    const localDelete = formatDocumentActionError(
+      new Error("Network dropped"),
+      "delete",
+    );
+    assert.equal(localDelete.title, "Document deletion failed");
+    assert.equal(localDelete.retryable, false);
+
+    const edgeSpoof = formatDocumentActionError(
+      new EdgeFunctionError(415, {
+        code: "UNSUPPORTED_MEDIA_TYPE",
+        message: "Signature mismatch",
+      }),
+      "extract",
+    );
+    assert.equal(edgeSpoof.title, "Invalid or mismatched file format");
+    assert.equal(edgeSpoof.retryable, false);
   });
 });
 

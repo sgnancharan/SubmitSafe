@@ -19,7 +19,9 @@ import {
   type ApplicationRequirementDto,
   EdgeFunctionError,
 } from "@/lib/api/edge-client";
+import { formatAcceptedFormats } from "@/lib/workspace/checklist-adapter";
 import { formatDocumentTypeLabel } from "@/lib/workspace/document-helpers";
+import { isSafeExternalHttpsUrl } from "@/lib/workspace/security-guards";
 import type {
   SystemRequirementSummary,
   WorkspaceDocumentSummary,
@@ -52,7 +54,16 @@ export function RequirementsPanel({
   const [extracting, setExtracting] = React.useState(false);
   const [savingId, setSavingId] = React.useState<string | null>(null);
   const [edits, setEdits] = React.useState<
-    Record<string, { title: string; requiredDocumentType: string }>
+    Record<
+      string,
+      {
+        title: string;
+        requiredDocumentType: string;
+        isMandatory: boolean;
+        validityGuidance: string;
+        obtainInstructions: string;
+      }
+    >
   >({});
   const [banner, setBanner] = React.useState<{
     variant: "error" | "success" | "info";
@@ -68,8 +79,17 @@ export function RequirementsPanel({
   const rejectedReqs = applicationRequirements.filter(
     (r) => r.status === "rejected",
   );
+  const verifiedOfficialTemplates = systemTemplates.filter(
+    (t) =>
+      t.provenance_status === "verified_official" &&
+      isSafeExternalHttpsUrl(t.official_source_url) &&
+      Boolean(t.source_verified_at),
+  );
+  const starterGuidanceTemplates = systemTemplates.filter(
+    (t) => !verifiedOfficialTemplates.includes(t),
+  );
   const hasAuthoritativeRules =
-    confirmedReqs.length > 0 || systemTemplates.length > 0;
+    confirmedReqs.length > 0 || verifiedOfficialTemplates.length > 0;
 
   async function handleExtractRequirements(
     event: React.FormEvent<HTMLFormElement>,
@@ -115,7 +135,7 @@ export function RequirementsPanel({
         variant: "error",
         message: err instanceof EdgeFunctionError
           ? err.message
-          : "Unable to extract requirements. Ensure migration 0004 and the requirements Edge Function are deployed.",
+          : "Unable to extract requirements right now. Please try again shortly.",
       });
     } finally {
       setExtracting(false);
@@ -141,6 +161,16 @@ export function RequirementsPanel({
             requiredDocumentType:
               currentEdit?.requiredDocumentType ??
               reqItem.required_document_type,
+            ...(currentEdit !== undefined
+              ? {
+                isMandatory: currentEdit.isMandatory,
+                validityGuidance: currentEdit.validityGuidance.trim() || null,
+                obtainInstructions: currentEdit.obtainInstructions.trim(),
+              }
+              : {}),
+            ...(reqItem.accepted_formats && reqItem.accepted_formats.length > 0
+              ? { acceptedFormats: reqItem.accepted_formats }
+              : {}),
             status: decision,
           },
         ],
@@ -308,8 +338,14 @@ export function RequirementsPanel({
               const edit = edits[reqItem.id] ?? {
                 title: reqItem.title,
                 requiredDocumentType: reqItem.required_document_type,
+                isMandatory: reqItem.is_mandatory !== false,
+                validityGuidance: reqItem.validity_guidance ?? "",
+                obtainInstructions: reqItem.obtain_instructions ?? "",
               };
               const isSaving = savingId === reqItem.id;
+              const acceptedFormatLabels = reqItem.accepted_formats
+                ? formatAcceptedFormats(reqItem.accepted_formats)
+                : [];
               return (
                 <div
                   key={reqItem.id}
@@ -351,6 +387,79 @@ export function RequirementsPanel({
                         className="h-9 bg-background/60 font-mono text-xs"
                       />
                     </div>
+                  </div>
+
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <Label htmlFor={`req-validity-${reqItem.id}`}>
+                        Validity guidance
+                      </Label>
+                      <Input
+                        id={`req-validity-${reqItem.id}`}
+                        value={edit.validityGuidance}
+                        disabled={isSaving}
+                        placeholder="Optional validity notes"
+                        onChange={(e) =>
+                          setEdits((prev) => ({
+                            ...prev,
+                            [reqItem.id]: {
+                              ...edit,
+                              validityGuidance: e.target.value,
+                            },
+                          }))
+                        }
+                        className="h-9 bg-background/60 text-xs"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor={`req-obtain-${reqItem.id}`}>
+                        How to obtain
+                      </Label>
+                      <Input
+                        id={`req-obtain-${reqItem.id}`}
+                        value={edit.obtainInstructions}
+                        disabled={isSaving}
+                        placeholder="Optional instructions"
+                        onChange={(e) =>
+                          setEdits((prev) => ({
+                            ...prev,
+                            [reqItem.id]: {
+                              ...edit,
+                              obtainInstructions: e.target.value,
+                            },
+                          }))
+                        }
+                        className="h-9 bg-background/60 text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+                    <label className="inline-flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={edit.isMandatory}
+                        disabled={isSaving}
+                        onChange={(e) =>
+                          setEdits((prev) => ({
+                            ...prev,
+                            [reqItem.id]: {
+                              ...edit,
+                              isMandatory: e.target.checked,
+                            },
+                          }))
+                        }
+                      />
+                      Mandatory document
+                    </label>
+                    {acceptedFormatLabels && acceptedFormatLabels.length > 0 ? (
+                      <span>
+                        Accepted: {acceptedFormatLabels.join(", ")}
+                      </span>
+                    ) : null}
+                    <Badge variant="outline" className="text-[10px]">
+                      {reqItem.provenance_status ?? "ai_proposed"}
+                    </Badge>
                   </div>
 
                   {reqItem.source_reference ? (
@@ -397,59 +506,126 @@ export function RequirementsPanel({
         <CardHeader>
           <CardTitle className="text-base">
             Confirmed Checklist Rules (
-            {confirmedReqs.length + systemTemplates.length})
+            {confirmedReqs.length + verifiedOfficialTemplates.length})
           </CardTitle>
           <CardDescription className="text-xs">
-            Active requirements evaluated by deterministic verification and
-            readiness scoring.
+            Authoritative confirmed requirements and verified official templates
+            evaluated by deterministic verification and readiness scoring.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
-          {confirmedReqs.length === 0 && systemTemplates.length === 0 ? (
+          {confirmedReqs.length === 0 &&
+          verifiedOfficialTemplates.length === 0 ? (
             <p className="rounded-lg border border-border/70 bg-background/40 px-4 py-5 text-center text-sm text-muted-foreground">
-              No confirmed requirements or system checklist templates are active
-              for this application yet.
+              No confirmed requirements or verified official templates are
+              active for this application yet.
             </p>
           ) : (
             <>
-              {confirmedReqs.map((r) => (
-                <div
-                  key={r.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-background/45 px-4 py-3"
-                >
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-2">
-                      <CheckCircle2
-                        className="size-4 text-emerald-400"
-                        aria-hidden="true"
-                      />
-                      <span className="text-sm font-medium">{r.title}</span>
+              {confirmedReqs.map((r) => {
+                const isVerifiedOfficial =
+                  r.provenance_status === "verified_official" &&
+                  isSafeExternalHttpsUrl(r.official_source_url);
+                const formatLabels = r.accepted_formats
+                  ? formatAcceptedFormats(r.accepted_formats)
+                  : [];
+                return (
+                  <div
+                    key={r.id}
+                    className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-border/70 bg-background/45 px-4 py-3"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <CheckCircle2
+                          className="size-4 text-emerald-400"
+                          aria-hidden="true"
+                        />
+                        <span className="text-sm font-medium">{r.title}</span>
+                        <Badge variant="outline" className="text-[10px]">
+                          {r.is_mandatory === false ? "Optional" : "Mandatory"}
+                        </Badge>
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        Required:{" "}
+                        {formatDocumentTypeLabel(r.required_document_type)}
+                        {formatLabels.length > 0
+                          ? ` · Formats: ${formatLabels.join(", ")}`
+                          : ""}
+                        {r.validity_guidance ? ` · ${r.validity_guidance}` : ""}
+                      </p>
+                      {r.obtain_instructions ? (
+                        <p className="text-xs text-muted-foreground">
+                          How to obtain: {r.obtain_instructions}
+                        </p>
+                      ) : null}
+                      {isVerifiedOfficial && r.official_source_url ? (
+                        <a
+                          href={r.official_source_url}
+                          target="_blank"
+                          rel="noreferrer noopener"
+                          className="text-xs text-electric hover:underline"
+                        >
+                          Verified official source
+                        </a>
+                      ) : null}
                     </div>
-                    <p className="text-xs text-muted-foreground">
-                      Required:{" "}
-                      {formatDocumentTypeLabel(r.required_document_type)}
-                    </p>
+                    <Badge className="border-emerald-500/35 bg-emerald-500/15 text-emerald-300">
+                      {isVerifiedOfficial
+                        ? "Verified Official"
+                        : "User Confirmed"}
+                    </Badge>
                   </div>
-                  <Badge className="border-emerald-500/35 bg-emerald-500/15 text-emerald-300">
-                    Confirmed
-                  </Badge>
-                </div>
-              ))}
-              {systemTemplates.map((tpl) => (
-                <div
-                  key={tpl.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-background/45 px-4 py-3"
-                >
-                  <div className="space-y-0.5">
-                    <span className="text-sm font-medium">{tpl.title}</span>
-                    <p className="text-xs text-muted-foreground">
-                      Required:{" "}
-                      {formatDocumentTypeLabel(tpl.required_document_type)}
-                    </p>
+                );
+              })}
+              {verifiedOfficialTemplates.map((tpl) => {
+                const formatLabels = tpl.accepted_formats
+                  ? formatAcceptedFormats(tpl.accepted_formats)
+                  : [];
+                return (
+                  <div
+                    key={tpl.id}
+                    className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-border/70 bg-background/45 px-4 py-3"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-medium">{tpl.title}</span>
+                        <Badge variant="outline" className="text-[10px]">
+                          {tpl.is_mandatory === false
+                            ? "Optional"
+                            : "Mandatory"}
+                        </Badge>
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        Required:{" "}
+                        {formatDocumentTypeLabel(tpl.required_document_type)}
+                        {formatLabels.length > 0
+                          ? ` · Formats: ${formatLabels.join(", ")}`
+                          : ""}
+                        {tpl.validity_guidance
+                          ? ` · ${tpl.validity_guidance}`
+                          : ""}
+                      </p>
+                      {tpl.obtain_instructions ? (
+                        <p className="text-xs text-muted-foreground">
+                          How to obtain: {tpl.obtain_instructions}
+                        </p>
+                      ) : null}
+                      {tpl.official_source_url &&
+                      isSafeExternalHttpsUrl(tpl.official_source_url) ? (
+                        <a
+                          href={tpl.official_source_url}
+                          target="_blank"
+                          rel="noreferrer noopener"
+                          className="text-xs text-electric hover:underline"
+                        >
+                          Verified official source
+                        </a>
+                      ) : null}
+                    </div>
+                    <Badge variant="default">Verified Official</Badge>
                   </div>
-                  <Badge variant="secondary">System Template</Badge>
-                </div>
-              ))}
+                );
+              })}
             </>
           )}
 
@@ -460,6 +636,54 @@ export function RequirementsPanel({
           ) : null}
         </CardContent>
       </Card>
+
+      {starterGuidanceTemplates.length > 0 ? (
+        <Card className="border border-border/70 bg-card/70">
+          <CardHeader>
+            <CardTitle className="text-base">
+              Unverified Starter Guidance ({starterGuidanceTemplates.length})
+            </CardTitle>
+            <CardDescription className="text-xs">
+              General reference items only. These are not confirmed requirements
+              and are excluded from deterministic verification and readiness
+              scoring.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {starterGuidanceTemplates.map((tpl) => {
+              const formatLabels = tpl.accepted_formats
+                ? formatAcceptedFormats(tpl.accepted_formats)
+                : [];
+              return (
+                <div
+                  key={tpl.id}
+                  className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-border/70 bg-background/40 px-4 py-3"
+                >
+                  <div className="space-y-0.5">
+                    <span className="text-sm font-medium">{tpl.title}</span>
+                    <p className="text-xs text-muted-foreground">
+                      Suggested document:{" "}
+                      {formatDocumentTypeLabel(tpl.required_document_type)}
+                      {formatLabels.length > 0
+                        ? ` · Formats: ${formatLabels.join(", ")}`
+                        : ""}
+                      {tpl.validity_guidance
+                        ? ` · ${tpl.validity_guidance}`
+                        : ""}
+                    </p>
+                    {tpl.obtain_instructions ? (
+                      <p className="text-xs text-muted-foreground">
+                        How to obtain: {tpl.obtain_instructions}
+                      </p>
+                    ) : null}
+                  </div>
+                  <Badge variant="secondary">Starter Guidance (Unverified)</Badge>
+                </div>
+              );
+            })}
+          </CardContent>
+        </Card>
+      ) : null}
     </div>
   );
 }

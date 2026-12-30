@@ -1,5 +1,65 @@
-import { ASSISTANT_QUESTION_MAX_LENGTH } from "./assistant-types";
+import {
+  ASSISTANT_MAX_HISTORY_TURN_CHARS,
+  ASSISTANT_MAX_HISTORY_TURNS,
+  ASSISTANT_QUESTION_MAX_LENGTH,
+  type AssistantConversationTurn,
+  type AssistantHistoryTurn,
+} from "./assistant-types";
 import type { ChecklistStatus } from "./checklist-adapter";
+
+/**
+ * Builds bounded, untrusted `conversationHistory` for `POST /functions/v1/assistant`.
+ * On retry, excludes the trailing unanswered user turn so the failed question is
+ * not sent twice (both as `conversationHistory` and as `question`).
+ */
+export function buildAssistantRequestHistory(
+  turns: readonly AssistantConversationTurn[],
+  options?: { isRetry?: boolean },
+): AssistantHistoryTurn[] {
+  let effectiveTurns = turns;
+  if (
+    options?.isRetry &&
+    effectiveTurns.length > 0 &&
+    effectiveTurns[effectiveTurns.length - 1].role === "user"
+  ) {
+    effectiveTurns = effectiveTurns.slice(0, -1);
+  }
+
+  const history: AssistantHistoryTurn[] = [];
+  for (const turn of effectiveTurns) {
+    if (turn.role === "user" && turn.userText) {
+      history.push({
+        role: "user",
+        content: turn.userText.slice(0, ASSISTANT_MAX_HISTORY_TURN_CHARS),
+      });
+    } else if (turn.role === "assistant" && turn.assistantResponse?.answer) {
+      history.push({
+        role: "assistant",
+        content: turn.assistantResponse.answer.slice(
+          0,
+          ASSISTANT_MAX_HISTORY_TURN_CHARS,
+        ),
+      });
+    }
+  }
+  return history.slice(-ASSISTANT_MAX_HISTORY_TURNS);
+}
+
+/**
+ * Guards async assistant responses against application switches during an
+ * in-flight request.
+ */
+export function isAssistantResponseForActiveApp(
+  activeApplicationId: string,
+  requestApplicationId: string,
+  activeRequestId: number,
+  requestId: number,
+): boolean {
+  return (
+    activeApplicationId === requestApplicationId &&
+    activeRequestId === requestId
+  );
+}
 
 /**
  * Generates concise, PII-safe contextual questions for the existing

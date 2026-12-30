@@ -13,9 +13,23 @@ import { RequirementsPanel } from "@/components/workspace/requirements-panel";
 import { SmartDocumentChecklist } from "@/components/workspace/smart-document-checklist";
 import { SmartFixCenter } from "@/components/workspace/smart-fix-center";
 import { WorkspaceShell } from "@/components/workspace/workspace-shell";
+import { getBrowserEdgeClient } from "@/lib/api/browser-edge-client";
+import { EdgeFunctionError } from "@/lib/api/edge-client";
+import {
+  type AssistantConversationTurn,
+  type AssistantServiceState,
+  toAssistantProvenanceViewModel,
+} from "@/lib/workspace/assistant-types";
 import { buildChecklistViewModel } from "@/lib/workspace/checklist-adapter";
+import {
+  buildAssistantRequestHistory,
+  isAssistantResponseForActiveApp,
+} from "@/lib/workspace/contextual-assistant";
 import { deriveApplicationJourney } from "@/lib/workspace/journey-state";
-import type { OperationFeedbackItem } from "@/lib/workspace/operation-feedback";
+import {
+  formatOperationErrorFeedback,
+  type OperationFeedbackItem,
+} from "@/lib/workspace/operation-feedback";
 import type { WorkspaceBootstrapData } from "@/lib/workspace/server-queries";
 
 type WorkspaceTab =
@@ -43,6 +57,31 @@ export function ApplicationWorkspace({
     id: number;
     text: string;
   } | null>(null);
+  const [assistantConversation, setAssistantConversation] = React.useState<
+    AssistantConversationTurn[]
+  >([]);
+  const [assistantState, setAssistantState] =
+    React.useState<AssistantServiceState>("idle");
+  const lastAssistantQuestionRef = React.useRef<string | null>(null);
+  const assistantInFlightRef = React.useRef(false);
+  const activeAppIdRef = React.useRef(data.application.id);
+  const assistantRequestSeqRef = React.useRef(0);
+  const [trackedAppId, setTrackedAppId] = React.useState(data.application.id);
+
+  // Reset controlled assistant state cleanly when switching applications.
+  if (data.application.id !== trackedAppId) {
+    setTrackedAppId(data.application.id);
+    setAssistantConversation([]);
+    setAssistantState("idle");
+    setAssistantPrefill(null);
+  }
+
+  React.useEffect(() => {
+    activeAppIdRef.current = data.application.id;
+    assistantRequestSeqRef.current += 1;
+    lastAssistantQuestionRef.current = null;
+    assistantInFlightRef.current = false;
+  }, [data.application.id]);
   const [notifications, setNotifications] = React.useState<
     OperationFeedbackItem[]
   >([]);
@@ -103,6 +142,120 @@ export function ApplicationWorkspace({
       setAssistantOpen(true);
     }
   }, []);
+
+  const sendAssistantQuestion = React.useCallback(
+    async (question: string, options?: { isRetry?: boolean }) => {
+      const trimmed = question.trim();
+      if (!trimmed || assistantInFlightRef.current) {
+        return;
+      }
+
+      const requestAppId = data.application.id;
+      const requestId = ++assistantRequestSeqRef.current;
+      assistantInFlightRef.current = true;
+      lastAssistantQuestionRef.current = trimmed;
+      const priorHistory = buildAssistantRequestHistory(assistantConversation, {
+        isRetry: options?.isRetry,
+      });
+
+      if (!options?.isRetry) {
+        setAssistantConversation((prev) => [
+          ...prev,
+          { id: `u-${Date.now()}`, role: "user", userText: trimmed },
+        ]);
+      }
+      setAssistantState("loading");
+
+      try {
+        const client = getBrowserEdgeClient();
+        const dto = await client.askAssistant({
+          applicationId: requestAppId,
+          question: trimmed,
+          ...(priorHistory.length > 0
+            ? { conversationHistory: priorHistory }
+            : {}),
+        });
+
+        if (
+          !isAssistantResponseForActiveApp(
+            activeAppIdRef.current,
+            requestAppId,
+            assistantRequestSeqRef.current,
+            requestId,
+          )
+        ) {
+          return;
+        }
+
+        if (!dto || typeof dto.answer !== "string" || !dto.answer.trim()) {
+          setAssistantState("error");
+          notify({
+            key: "assistant_empty",
+            tone: "warn",
+            title: "Empty assistant reply",
+            message:
+              "The assistant returned an incomplete response. Please retry your question.",
+            persistent: true,
+          });
+          return;
+        }
+
+        const viewModel = toAssistantProvenanceViewModel(
+          dto,
+          `a-${Date.now()}`,
+        );
+        setAssistantConversation((prev) => [
+          ...prev,
+          { id: viewModel.id, role: "assistant", assistantResponse: viewModel },
+        ]);
+        setAssistantState("idle");
+      } catch (err) {
+        if (
+          !isAssistantResponseForActiveApp(
+            activeAppIdRef.current,
+            requestAppId,
+            assistantRequestSeqRef.current,
+            requestId,
+          )
+        ) {
+          return;
+        }
+        const isUnavailable =
+          err instanceof EdgeFunctionError &&
+          (err.code === "AI_NOT_CONFIGURED" ||
+            err.code === "SERVICE_UNAVAILABLE" ||
+            err.status === 404);
+        setAssistantState(isUnavailable ? "backend_unavailable" : "error");
+        notify(
+          formatOperationErrorFeedback(
+            err,
+            "Unable to reach the assistant right now. Try again shortly.",
+          ),
+        );
+      } finally {
+        if (
+          isAssistantResponseForActiveApp(
+            activeAppIdRef.current,
+            requestAppId,
+            assistantRequestSeqRef.current,
+            requestId,
+          )
+        ) {
+          assistantInFlightRef.current = false;
+        }
+      }
+    },
+    [assistantConversation, data.application.id, notify],
+  );
+
+  const handleRetryAssistant = React.useCallback(() => {
+    const last = lastAssistantQuestionRef.current;
+    if (last) {
+      void sendAssistantQuestion(last, { isRetry: true });
+    } else {
+      setAssistantState("idle");
+    }
+  }, [sendAssistantQuestion]);
 
   const checklistSummary = React.useMemo(
     () =>
@@ -205,6 +358,10 @@ export function ApplicationWorkspace({
       currentUploadedCount={data.documents.length}
       currentConfirmedCount={checklistSummary.totalConfirmed}
       prefilledDraft={assistantPrefill}
+      conversation={assistantConversation}
+      serviceState={assistantState}
+      onSendMessage={(text) => void sendAssistantQuestion(text)}
+      onRetry={handleRetryAssistant}
       variant="rail"
       onCollapse={() => setAssistantOpen(false)}
       onCloseSheet={() => setMobileAssistantOpen(false)}
@@ -219,6 +376,10 @@ export function ApplicationWorkspace({
       currentUploadedCount={data.documents.length}
       currentConfirmedCount={checklistSummary.totalConfirmed}
       prefilledDraft={assistantPrefill}
+      conversation={assistantConversation}
+      serviceState={assistantState}
+      onSendMessage={(text) => void sendAssistantQuestion(text)}
+      onRetry={handleRetryAssistant}
       variant="sheet"
       onCollapse={() => setAssistantOpen(false)}
       onCloseSheet={() => setMobileAssistantOpen(false)}

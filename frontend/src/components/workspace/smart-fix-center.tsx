@@ -33,6 +33,7 @@ import {
   groupFindingsBySeverity,
   SEVERITY_ORDER,
 } from "@/lib/workspace/findings-helpers";
+import { runAnalysisWithContinuation } from "@/lib/workspace/analysis-continuation";
 import {
   filterAndSortFindings,
   formatRevalidationError,
@@ -83,6 +84,7 @@ export function SmartFixCenter({
     null,
   );
   const [revalidating, setRevalidating] = React.useState(false);
+  const [progressNote, setProgressNote] = React.useState<string | null>(null);
   const [pendingRevalidation, setPendingRevalidation] = React.useState(false);
   const [query, setQuery] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState<
@@ -160,14 +162,35 @@ export function SmartFixCenter({
     }
     inFlightRef.current = true;
     setBanner(null);
+    setProgressNote(null);
     setRevalidating(true);
 
     try {
       const client = getBrowserEdgeClient();
-      await client.revalidateApplication({
+      const outcome = await runAnalysisWithContinuation({
+        client,
+        mode: "revalidate",
         applicationId,
         invalidationReason: pendingRevalidation ? "document_replaced" : "manual",
+        onProgress: (p) => {
+          setProgressNote(
+            `Processed ${p.completedDocuments} of ${p.totalDocuments} documents — continuing…`,
+          );
+        },
       });
+
+      if (!outcome.completed) {
+        onRefresh();
+        setBanner({
+          tone: "info",
+          title: "Revalidation paused with partial progress",
+          message:
+            `${outcome.continuation.remainingDocumentCount} document(s) still need extraction before the updated report can finalize. Click Revalidate to continue.`,
+          retryable: true,
+        });
+        return;
+      }
+
       setPendingRevalidation(false);
       setBanner({
         tone: "ok",
@@ -187,6 +210,7 @@ export function SmartFixCenter({
       });
     } finally {
       inFlightRef.current = false;
+      setProgressNote(null);
       setRevalidating(false);
     }
   }
@@ -364,6 +388,19 @@ export function SmartFixCenter({
           {revalidating ? "Revalidating..." : "Revalidate application"}
         </button>
       </div>
+
+      {progressNote ? (
+        <div
+          role="status"
+          className="flex items-center gap-2 rounded-xl border border-rule bg-porcelain-subtle px-4 py-2.5 text-xs font-medium text-ink"
+        >
+          <Loader2
+            className="size-3.5 shrink-0 animate-spin text-electric"
+            aria-hidden="true"
+          />
+          <span>{progressNote}</span>
+        </div>
+      ) : null}
 
       {/* Stale / Pending revalidation banner */}
       {isStale ? (

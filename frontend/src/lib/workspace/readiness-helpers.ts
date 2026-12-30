@@ -299,6 +299,31 @@ export function formatRevalidationError(err: unknown): {
       typeof detailsObj?.lockExpiresAt === "string"
         ? detailsObj.lockExpiresAt
         : null;
+    const retryAfter =
+      typeof detailsObj?.retryAfterSeconds === "number" &&
+      Number.isFinite(detailsObj.retryAfterSeconds) &&
+      detailsObj.retryAfterSeconds > 0
+        ? Math.ceil(detailsObj.retryAfterSeconds)
+        : null;
+
+    if (err.status === 429 || err.code === "RATE_LIMITED") {
+      return {
+        title: "Too many requests",
+        message: retryAfter
+          ? `Rate limit reached. Wait about ${retryAfter} seconds before retrying.`
+          : "Rate limit reached. Wait briefly before retrying.",
+        retryable: true,
+      };
+    }
+
+    if (err.status === 415 && err.code === "UNSUPPORTED_MEDIA_TYPE") {
+      return {
+        title: "Invalid or mismatched file format",
+        message:
+          "The uploaded file content does not match a supported PDF, JPEG, PNG, or WebP signature. Re-export and upload the file again.",
+        retryable: false,
+      };
+    }
 
     switch (err.code) {
       case "ANALYSIS_IN_PROGRESS":
@@ -330,6 +355,48 @@ export function formatRevalidationError(err: unknown): {
             "The processing lease expired and was reclaimed by a newer request. Wait briefly and retry.",
           retryable: true,
         };
+      case "DOCUMENT_DELETING":
+        return {
+          title: "Document deletion pending",
+          message:
+            "This document is pending deletion and cannot be processed. Finish deleting it before running verification.",
+          retryable: true,
+        };
+      case "DELETION_IN_PROGRESS":
+        return {
+          title: "Deletion already in progress",
+          message:
+            "A deletion request is already active for this document. Wait briefly and retry if needed.",
+          retryable: true,
+        };
+      case "DELETION_LOCK_LOST":
+        return {
+          title: "Deletion lease interrupted",
+          message:
+            "The deletion lease expired or was reclaimed by another attempt. Retry deletion to finish cleanup.",
+          retryable: true,
+        };
+      case "STORAGE_CLEANUP_PENDING":
+        return {
+          title: "Storage cleanup pending",
+          message:
+            "File removal timed out with an unconfirmed status. The document stays locked as deleting — retry deletion shortly to confirm cleanup.",
+          retryable: true,
+        };
+      case "STORAGE_CLEANUP_FAILED":
+        return {
+          title: "Storage cleanup failed",
+          message:
+            "Removing the stored file failed. The document remains marked as deleting so you can safely retry deletion.",
+          retryable: true,
+        };
+      case "RATE_LIMIT_UNAVAILABLE":
+        return {
+          title: "Service temporarily unavailable",
+          message:
+            "Request limit checks are temporarily unavailable. Please retry in a moment.",
+          retryable: true,
+        };
       case "PARTIAL_ANALYSIS_NOT_SUPPORTED":
         return {
           title: "Full-application check required",
@@ -344,11 +411,18 @@ export function formatRevalidationError(err: unknown): {
             "Error and critical findings cannot be marked resolved manually. Replace the document and run revalidation to confirm the fix.",
           retryable: false,
         };
-      case "UNCONFIRMED_REQUIREMENTS_PENDING":
+      case "UNCONFIRMED_REQUIREMENTS":
         return {
           title: "Unconfirmed requirements pending",
           message:
             "Confirm or exclude draft requirements in the Requirements tab before running verification.",
+          retryable: false,
+        };
+      case "UNSUPPORTED_MEDIA_TYPE":
+        return {
+          title: "Unsupported file format",
+          message:
+            "Upload a valid PDF, JPEG, PNG, or WebP document before retrying.",
           retryable: false,
         };
       case "AI_NOT_CONFIGURED":
@@ -372,8 +446,46 @@ export function formatRevalidationError(err: unknown): {
     message:
       err instanceof Error
         ? err.message
-        : "Unable to reach the verification service. Confirm Edge Functions and migration 0004 are deployed.",
+        : "Unable to reach the verification service right now. Please try again shortly.",
     retryable: true,
+  };
+}
+
+export type DocumentActionKind = "classify" | "extract" | "replace" | "delete";
+
+/**
+ * Formats document panel errors while keeping local validation/upload failures
+ * distinct from backend `EdgeFunctionError` verification errors.
+ */
+export function formatDocumentActionError(
+  err: unknown,
+  action: DocumentActionKind,
+): {
+  title: string;
+  message: string;
+  retryable: boolean;
+} {
+  if (err instanceof EdgeFunctionError) {
+    return formatRevalidationError(err);
+  }
+
+  const titles: Record<DocumentActionKind, string> = {
+    classify: "Document classification failed",
+    extract: "Document extraction failed",
+    replace: "Document replacement failed",
+    delete: "Document deletion failed",
+  };
+  const fallbacks: Record<DocumentActionKind, string> = {
+    classify: "Unable to classify this document right now.",
+    extract: "Unable to extract fields from this document right now.",
+    replace: "Unable to upload or register the replacement document.",
+    delete: "Unable to delete this document right now.",
+  };
+
+  return {
+    title: titles[action],
+    message: err instanceof Error && err.message ? err.message : fallbacks[action],
+    retryable: false,
   };
 }
 

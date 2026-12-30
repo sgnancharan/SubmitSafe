@@ -19,12 +19,13 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { getBrowserEdgeClient } from "@/lib/api/browser-edge-client";
-import { EdgeFunctionError } from "@/lib/api/edge-client";
 import {
   formatDocumentTypeLabel,
   formatFileSize,
   validateDocumentFileForUpload,
 } from "@/lib/workspace/document-helpers";
+import { formatDocumentActionError } from "@/lib/workspace/readiness-helpers";
+import { isDocumentDeleting } from "@/lib/workspace/security-guards";
 import type { WorkspaceDocumentSummary } from "@/lib/workspace/server-queries";
 import { uploadDocumentDirectToStorage } from "@/lib/workspace/storage-upload";
 
@@ -132,11 +133,10 @@ export function DocumentsPanel({
       }
       onRefresh();
     } catch (err) {
+      const mapped = formatDocumentActionError(err, mode);
       setBanner({
         variant: "error",
-        message: err instanceof EdgeFunctionError
-          ? err.message
-          : "Edge function request failed. Ensure Edge Functions are deployed and accessible.",
+        message: `${mapped.title}: ${mapped.message}`,
       });
     } finally {
       setBusyDocId(null);
@@ -156,11 +156,10 @@ export function DocumentsPanel({
       onRefresh();
       onApplicationStatusChanged?.();
     } catch (err) {
+      const mapped = formatDocumentActionError(err, "delete");
       setBanner({
         variant: "error",
-        message: err instanceof EdgeFunctionError
-          ? err.message
-          : "Unable to delete document right now.",
+        message: `${mapped.title}: ${mapped.message}`,
       });
     } finally {
       setBusyDocId(null);
@@ -200,11 +199,10 @@ export function DocumentsPanel({
       onRefresh();
       onApplicationStatusChanged?.();
     } catch (err) {
+      const mapped = formatDocumentActionError(err, "replace");
       setBanner({
         variant: "error",
-        message: err instanceof Error
-          ? err.message
-          : "Document replacement failed.",
+        message: `${mapped.title}: ${mapped.message}`,
       });
     } finally {
       setUploadStage(null);
@@ -335,6 +333,7 @@ export function DocumentsPanel({
             <div className="space-y-3">
               {documents.map((doc) => {
                 const isBusy = busyDocId === doc.id;
+                const isDeleting = isDocumentDeleting(doc);
                 const qualityStatus = doc.latest_extraction?.quality_status;
                 return (
                   <div
@@ -389,7 +388,7 @@ export function DocumentsPanel({
                         type="button"
                         size="xs"
                         variant="outline"
-                        disabled={isBusy}
+                        disabled={isBusy || isDeleting}
                         onClick={() =>
                           void handleClassifyOrExtract(doc.id, "classify")
                         }
@@ -400,7 +399,7 @@ export function DocumentsPanel({
                         type="button"
                         size="xs"
                         variant="secondary"
-                        disabled={isBusy}
+                        disabled={isBusy || isDeleting}
                         onClick={() =>
                           void handleClassifyOrExtract(doc.id, "extract")
                         }
@@ -413,7 +412,7 @@ export function DocumentsPanel({
                         type="button"
                         size="xs"
                         variant="outline"
-                        disabled={isBusy}
+                        disabled={isBusy || isDeleting}
                         onClick={() => {
                           setReplacingDocId(doc.id);
                           replaceInputRef.current?.click();
@@ -431,11 +430,15 @@ export function DocumentsPanel({
                         onClick={() =>
                           void handleDelete(doc.id, doc.original_filename)
                         }
-                        aria-label={`Delete ${doc.original_filename}`}
+                        aria-label={
+                          isDeleting
+                            ? `Retry delete ${doc.original_filename}`
+                            : `Delete ${doc.original_filename}`
+                        }
                         className="gap-1"
                       >
                         <Trash2 className="size-3" aria-hidden="true" />
-                        Delete
+                        {isDeleting ? "Retry delete" : "Delete"}
                       </Button>
                     </div>
                   </div>

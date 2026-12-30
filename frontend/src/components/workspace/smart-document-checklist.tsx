@@ -44,6 +44,7 @@ import {
   formatOperationErrorFeedback,
   type OperationFeedbackItem,
 } from "@/lib/workspace/operation-feedback";
+import { runAnalysisWithContinuation } from "@/lib/workspace/analysis-continuation";
 import {
   canPreviewDocument,
   isDocumentDeleting,
@@ -347,7 +348,36 @@ export function SmartDocumentChecklist({
     setBusyLabel("Running verification…");
     try {
       const edge = getBrowserEdgeClient();
-      await edge.analyzeApplication({ applicationId });
+      const outcome = await runAnalysisWithContinuation({
+        client: edge,
+        mode: "analyze",
+        applicationId,
+        onProgress: (p) => {
+          setBusyLabel(
+            `Analyzing (${p.completedDocuments}/${p.totalDocuments})…`,
+          );
+        },
+      });
+
+      if (!outcome.completed) {
+        const msg =
+          `Saved partial extraction progress (${outcome.continuation.remainingDocumentCount} document(s) left). Run Verify again to finish.`;
+        setBanner({
+          tone: "info",
+          title: "Verification paused",
+          message: msg,
+        });
+        onNotify?.({
+          key: "analysis_partial",
+          tone: "info",
+          title: "Verification paused",
+          message: msg,
+          persistent: true,
+        });
+        onRefresh();
+        return;
+      }
+
       setBanner({
         tone: "ok",
         title: "Verification completed",

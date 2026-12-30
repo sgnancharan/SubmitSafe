@@ -46,4 +46,89 @@ describe("createSubmitSafeEdgeClient", () => {
     );
     assert.equal(seenAuth, "Bearer user-jwt-token");
   });
+
+  it("routes askAssistant to POST /functions/v1/assistant", async () => {
+    let seenUrl = "";
+    let seenMethod = "";
+    let seenBody: unknown = null;
+
+    const client = createSubmitSafeEdgeClient({
+      getAccessToken: async () => "user-jwt",
+      supabaseUrl: "https://example.supabase.co",
+      anonKey: "anon-key",
+      fetchFn: async (input, init) => {
+        seenUrl = typeof input === "string" ? input : input.toString();
+        seenMethod = init?.method ?? "";
+        seenBody = JSON.parse(String(init?.body ?? "{}"));
+        return Response.json({
+          applicationId: "app-1",
+          model: "gemini-3.5-flash-lite",
+          answer: "Upload your passport.",
+          confirmedFacts: [],
+          verifiedOfficialGuidance: [],
+          unverifiedStarterGuidance: [],
+          aiSuggestions: [],
+          cannotVerify: [],
+          citedUrls: [],
+          contextSummary: {
+            confirmedRequirementCount: 0,
+            proposedRequirementCount: 0,
+            verifiedOfficialTemplateCount: 0,
+            starterUnverifiedTemplateCount: 1,
+            uploadedDocumentCount: 0,
+            hasActiveVerificationRun: false,
+          },
+          disclaimer: "Guidance only.",
+        });
+      },
+    });
+
+    const res = await client.askAssistant({
+      applicationId: "app-1",
+      question: "What do I need?",
+      conversationHistory: [{ role: "user", content: "Hi" }],
+    });
+
+    assert.equal(
+      seenUrl,
+      "https://example.supabase.co/functions/v1/assistant",
+    );
+    assert.equal(seenMethod, "POST");
+    assert.deepEqual(seenBody, {
+      applicationId: "app-1",
+      question: "What do I need?",
+      conversationHistory: [{ role: "user", content: "Hi" }],
+    });
+    assert.equal(res.answer, "Upload your passport.");
+  });
+
+  it("extracts Retry-After header on 429 when absent from JSON details", async () => {
+    const client = createSubmitSafeEdgeClient({
+      getAccessToken: async () => "user-jwt",
+      supabaseUrl: "https://example.supabase.co",
+      anonKey: "anon-key",
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            error: { code: "RATE_LIMITED", message: "Slow down" },
+          }),
+          {
+            status: 429,
+            headers: {
+              "Content-Type": "application/json",
+              "Retry-After": "14",
+            },
+          },
+        ),
+    });
+
+    await assert.rejects(
+      () => client.analyzeApplication({ applicationId: "app-1" }),
+      (err: unknown) =>
+        err instanceof EdgeFunctionError &&
+        err.status === 429 &&
+        (err.details as { retryAfterSeconds?: number })?.retryAfterSeconds ===
+          14,
+    );
+  });
 });

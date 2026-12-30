@@ -40,6 +40,8 @@
     "src/lib/workspace/operation-feedback.ts",
     "src/lib/workspace/operation-feedback.test.ts",
     "src/lib/workspace/security-guards.ts",
-    "src/lib/workspace/security-guards.test.ts"
+    "src/lib/workspace/security-guards.test.ts",
+    "src/lib/workspace/analysis-continuation.ts",
+    "src/lib/workspace/analysis-continuation.test.ts"
   ]
 }

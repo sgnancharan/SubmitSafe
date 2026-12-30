@@ -1,4 +1,8 @@
 import { getSupabasePublicEnv } from "../supabase/env";
+import type {
+  AssistantRequest,
+  AssistantResponseDto,
+} from "../workspace/assistant-types";
 
 export interface EdgeApiError {
   code: string;
@@ -45,6 +49,30 @@ export type FindingType =
   | "requirement_not_met"
   | "other";
 
+export type DocumentProcessingStatus =
+  | "pending_upload"
+  | "uploaded"
+  | "processing"
+  | "extracted"
+  | "failed"
+  | "deleting";
+
+export type TemplateProvenanceStatus =
+  | "verified_official"
+  | "starter_unverified";
+
+export type ApplicationRequirementProvenanceStatus =
+  | "ai_proposed"
+  | "user_confirmed"
+  | "verified_official"
+  | "rejected";
+
+export type SupportedDocumentMimeType =
+  | "application/pdf"
+  | "image/jpeg"
+  | "image/png"
+  | "image/webp";
+
 export interface ApplicationRequirementDto {
   id: string;
   application_id: string;
@@ -53,6 +81,12 @@ export interface ApplicationRequirementDto {
   title: string;
   description: string;
   required_document_type: string;
+  is_mandatory?: boolean;
+  accepted_formats?: SupportedDocumentMimeType[];
+  validity_guidance?: string | null;
+  official_source_url?: string | null;
+  obtain_instructions?: string;
+  provenance_status?: ApplicationRequirementProvenanceStatus;
   validation_rules: Record<string, unknown>;
   source_reference: string | null;
   status: "proposed" | "confirmed" | "rejected";
@@ -91,6 +125,12 @@ export interface GetTemplatesResponse {
     title: string;
     description: string;
     required_document_type: string;
+    is_mandatory?: boolean;
+    accepted_formats?: SupportedDocumentMimeType[];
+    validity_guidance?: string | null;
+    official_source_url?: string | null;
+    obtain_instructions?: string;
+    provenance_status?: TemplateProvenanceStatus;
     validation_rules: Record<string, unknown>;
     source_reference: string | null;
     source_verified_at: string | null;
@@ -105,6 +145,10 @@ export interface ConfirmRequirementsEditInput {
   title?: string;
   description?: string;
   requiredDocumentType?: string;
+  isMandatory?: boolean;
+  acceptedFormats?: SupportedDocumentMimeType[];
+  validityGuidance?: string | null;
+  obtainInstructions?: string;
   validationRules?: Record<string, unknown>;
   status: "confirmed" | "rejected";
 }
@@ -113,6 +157,7 @@ export interface ConfirmRequirementsResponse {
   applicationId: string;
   confirmedCount: number;
   rejectedCount: number;
+  invalidatedRunCount: number;
   requirements: ApplicationRequirementDto[];
 }
 
@@ -134,7 +179,7 @@ export interface DocumentClassificationResponse {
     status: "ok" | "low_quality" | "unreadable";
     issues: string[];
   };
-  processingStatus: string;
+  processingStatus: DocumentProcessingStatus;
 }
 
 export interface DocumentExtractionResponse
@@ -196,6 +241,36 @@ export interface RevalidateApplicationResponse
   invalidationReason: string;
 }
 
+export interface AnalysisContinuationResponse {
+  status: "partial";
+  code: "ANALYSIS_CONTINUATION_REQUIRED";
+  retryable: true;
+  applicationId: string;
+  processedCount: number;
+  reusedCount: number;
+  remainingDocumentCount: number;
+  remainingDocumentIds: string[];
+  totalDocuments: number;
+  suggestedRetryPayload: {
+    applicationId: string;
+    forceReextract: false;
+  };
+  message: string;
+}
+
+export function isAnalysisContinuationResponse(
+  response:
+    | AnalyzeApplicationResponse
+    | RevalidateApplicationResponse
+    | AnalysisContinuationResponse,
+): response is AnalysisContinuationResponse {
+  return (
+    response.status === "partial" &&
+    "code" in response &&
+    response.code === "ANALYSIS_CONTINUATION_REQUIRED"
+  );
+}
+
 export interface ReviewFindingResponse {
   finding: VerificationFindingDto;
 }
@@ -243,14 +318,37 @@ async function callEdgeFunction<T>(
     | null;
 
   if (!response.ok) {
-    const err =
+    const err: EdgeApiError =
       payload && typeof payload === "object" && "error" in payload &&
         payload.error
-        ? payload.error
+        ? { ...payload.error }
         : {
           code: "EDGE_REQUEST_FAILED",
           message: `Request failed with status ${response.status}.`,
         };
+
+    if (response.status === 429) {
+      const headerRetry = response.headers.get("Retry-After");
+      const parsedHeader = headerRetry ? Number(headerRetry) : NaN;
+      const existingDetails =
+        err.details && typeof err.details === "object"
+          ? (err.details as Record<string, unknown>)
+          : {};
+      if (
+        !(
+          typeof existingDetails.retryAfterSeconds === "number" &&
+          Number.isFinite(existingDetails.retryAfterSeconds)
+        ) &&
+        Number.isFinite(parsedHeader) &&
+        parsedHeader > 0
+      ) {
+        err.details = {
+          ...existingDetails,
+          retryAfterSeconds: Math.ceil(parsedHeader),
+        };
+      }
+    }
+
     throw new EdgeFunctionError(response.status, err);
   }
 
@@ -335,7 +433,9 @@ export function createSubmitSafeEdgeClient(deps: EdgeClientDeps) {
       documentIds?: string[];
       forceReextract?: boolean;
     }) {
-      return callEdgeFunction<AnalyzeApplicationResponse>(
+      return callEdgeFunction<
+        AnalyzeApplicationResponse | AnalysisContinuationResponse
+      >(
         "analyze",
         { method: "POST", body: params },
         deps,
@@ -346,7 +446,9 @@ export function createSubmitSafeEdgeClient(deps: EdgeClientDeps) {
       applicationId: string;
       invalidationReason?: "document_replaced" | "template_updated" | "manual";
     }) {
-      return callEdgeFunction<RevalidateApplicationResponse>(
+      return callEdgeFunction<
+        RevalidateApplicationResponse | AnalysisContinuationResponse
+      >(
         "revalidate",
         { method: "POST", body: params },
         deps,
@@ -364,5 +466,15 @@ export function createSubmitSafeEdgeClient(deps: EdgeClientDeps) {
         deps,
       );
     },
+
+    askAssistant(params: AssistantRequest) {
+      return callEdgeFunction<AssistantResponseDto>(
+        "assistant",
+        { method: "POST", body: params },
+        deps,
+      );
+    },
   };
 }
+
+export type EdgeClient = ReturnType<typeof createSubmitSafeEdgeClient>;

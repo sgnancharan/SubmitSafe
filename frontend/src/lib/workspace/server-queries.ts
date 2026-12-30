@@ -2,6 +2,8 @@ import type {
   ApplicationRequirementDto,
   OverallReadiness,
   ScoreComponentDto,
+  SupportedDocumentMimeType,
+  TemplateProvenanceStatus,
   VerificationFindingDto,
 } from "@/lib/api/edge-client";
 import { createClient } from "@/lib/supabase/server";
@@ -43,6 +45,12 @@ export interface SystemRequirementSummary {
   title: string;
   description: string;
   required_document_type: string;
+  is_mandatory?: boolean;
+  accepted_formats?: SupportedDocumentMimeType[];
+  validity_guidance?: string | null;
+  official_source_url?: string | null;
+  obtain_instructions?: string;
+  provenance_status?: TemplateProvenanceStatus;
   validation_rules: Record<string, unknown>;
   source_reference: string | null;
   source_verified_at: string | null;
@@ -126,11 +134,10 @@ export async function loadDashboardData(
       .select("id, application_type_id, title, status, created_at, updated_at")
       .eq("user_id", userId)
       .order("updated_at", { ascending: false }),
-    // Select strictly baseline columns (do NOT query migration 0008 columns until confirmed deployed).
     supabase
       .from("requirement_templates")
       .select(
-        "id, application_type_id, code, title, description, required_document_type, validation_rules, source_reference, source_verified_at",
+        "id, application_type_id, code, title, description, required_document_type, is_mandatory, accepted_formats, validity_guidance, official_source_url, obtain_instructions, provenance_status, validation_rules, source_reference, source_verified_at",
       )
       .eq("is_active", true)
       .order("title", { ascending: true }),
@@ -430,7 +437,7 @@ export async function loadApplicationWorkspaceData(
     supabase
       .from("requirement_templates")
       .select(
-        "id, application_type_id, code, title, description, required_document_type, validation_rules, source_reference, source_verified_at",
+        "id, application_type_id, code, title, description, required_document_type, is_mandatory, accepted_formats, validity_guidance, official_source_url, obtain_instructions, provenance_status, validation_rules, source_reference, source_verified_at",
       )
       .eq("application_type_id", typedApp.application_type_id)
       .eq("is_active", true)
@@ -514,7 +521,7 @@ export async function loadApplicationWorkspaceData(
   const { data: userReqs, error: userReqErr } = await supabase
     .from("application_requirements")
     .select(
-      "id, application_id, source_document_id, code, title, description, required_document_type, validation_rules, source_reference, status, confirmed_at, created_at, updated_at",
+      "id, application_id, source_document_id, code, title, description, required_document_type, is_mandatory, accepted_formats, validity_guidance, official_source_url, obtain_instructions, provenance_status, validation_rules, source_reference, status, confirmed_at, created_at, updated_at",
     )
     .eq("application_id", typedApp.id)
     .eq("user_id", userId)

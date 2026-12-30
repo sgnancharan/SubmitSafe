@@ -102,7 +102,72 @@ export function formatOperationErrorFeedback(
           tone: "info",
           title: "Deletion in progress",
           message:
-            "This document is currently being removed. Refresh once deletion completes.",
+            "This document is pending deletion and cannot be processed. Refresh once deletion completes.",
+          persistent: true,
+        };
+      case "DELETION_IN_PROGRESS":
+        return {
+          key: "deletion_in_progress",
+          tone: "info",
+          title: "Deletion already running",
+          message:
+            "Another deletion request is active for this document. Wait briefly before retrying.",
+          persistent: true,
+        };
+      case "DELETION_LOCK_LOST":
+        return {
+          key: "deletion_lock_lost",
+          tone: "warn",
+          title: "Deletion lease interrupted",
+          message:
+            "The deletion lease expired or was reclaimed. Retry deletion to complete cleanup.",
+          persistent: true,
+        };
+      case "STORAGE_CLEANUP_PENDING":
+        return {
+          key: "storage_cleanup_pending",
+          tone: "warn",
+          title: "Storage cleanup pending",
+          message:
+            "File removal timed out ambiguously. The document stays locked as deleting — retry deletion shortly.",
+          persistent: true,
+        };
+      case "STORAGE_CLEANUP_FAILED":
+        return {
+          key: "storage_cleanup_failed",
+          tone: "err",
+          title: "Storage cleanup failed",
+          message:
+            "Stored file removal failed. The document remains in deleting state so you can safely retry deletion.",
+          persistent: true,
+        };
+      case "RATE_LIMIT_UNAVAILABLE":
+        return {
+          key: "rate_limit_unavailable",
+          tone: "warn",
+          title: "Service temporarily unavailable",
+          message:
+            "Request limit checks are temporarily unavailable. Please retry shortly.",
+          persistent: true,
+        };
+      case "UNSUPPORTED_MEDIA_TYPE":
+        return {
+          key: "unsupported_media_type",
+          tone: "err",
+          title: "Invalid or mismatched file format",
+          message:
+            err.status === 415
+              ? "The file content does not match a supported PDF, JPEG, PNG, or WebP signature. Re-export and upload it again."
+              : "Upload a valid PDF, JPEG, PNG, or WebP document.",
+          persistent: true,
+        };
+      case "UNCONFIRMED_REQUIREMENTS":
+        return {
+          key: "unconfirmed_requirements",
+          tone: "warn",
+          title: "Confirm requirements first",
+          message:
+            "Confirm or exclude draft requirements in the Requirements tab before running verification.",
           persistent: true,
         };
       case "PARTIAL_ANALYSIS_NOT_SUPPORTED":

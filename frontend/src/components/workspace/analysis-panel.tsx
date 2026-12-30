@@ -25,6 +25,7 @@ import type {
   FindingSeverity,
   VerificationFindingDto,
 } from "@/lib/api/edge-client";
+import { runAnalysisWithContinuation } from "@/lib/workspace/analysis-continuation";
 import type { ChecklistSummaryViewModel } from "@/lib/workspace/checklist-adapter";
 import { FINDING_CATEGORY_LABELS } from "@/lib/workspace/findings-helpers";
 import {
@@ -68,6 +69,10 @@ export function AnalysisPanel({
   const [runningMode, setRunningMode] = React.useState<
     "analyze" | "revalidate" | null
   >(null);
+  const [progressNote, setProgressNote] = React.useState<string | null>(null);
+  const [continuationPause, setContinuationPause] = React.useState<{
+    message: string;
+  } | null>(null);
   const [errorState, setErrorState] = React.useState<{
     title: string;
     message: string;
@@ -110,24 +115,43 @@ export function AnalysisPanel({
     }
     inFlightRef.current = true;
     setErrorState(null);
+    setContinuationPause(null);
+    setProgressNote(null);
     setRunningMode(mode);
 
     try {
       const client = getBrowserEdgeClient();
-      if (mode === "analyze") {
-        await client.analyzeApplication({ applicationId });
-      } else {
-        await client.revalidateApplication({
-          applicationId,
-          invalidationReason: "manual",
+      const outcome = await runAnalysisWithContinuation({
+        client,
+        mode,
+        applicationId,
+        ...(mode === "revalidate" ? { invalidationReason: "manual" } : {}),
+        onProgress: (p) => {
+          setProgressNote(
+            `Processed ${p.completedDocuments} of ${p.totalDocuments} documents — continuing…`,
+          );
+        },
+      });
+
+      if (!outcome.completed) {
+        onAnalysisComplete();
+        const completedCount = Math.max(
+          0,
+          outcome.continuation.totalDocuments -
+            outcome.continuation.remainingDocumentCount,
+        );
+        setContinuationPause({
+          message: `Processed ${completedCount} of ${outcome.continuation.totalDocuments} documents. ${outcome.continuation.remainingDocumentCount} document(s) remain — continue to finalize the updated report.`,
         });
+        return;
       }
+
       onAnalysisComplete();
     } catch (err) {
-      // Never auto-retry state-changing analysis/revalidation calls.
       setErrorState(formatRevalidationError(err));
     } finally {
       inFlightRef.current = false;
+      setProgressNote(null);
       setRunningMode(null);
     }
   }
@@ -236,6 +260,43 @@ export function AnalysisPanel({
           </button>
         </div>
       </div>
+
+      {progressNote ? (
+        <div
+          role="status"
+          className="flex items-center gap-2 rounded-xl border border-rule bg-porcelain-subtle px-4 py-2.5 text-xs font-medium text-ink"
+        >
+          <Loader2
+            className="size-3.5 shrink-0 animate-spin text-electric"
+            aria-hidden="true"
+          />
+          <span>{progressNote}</span>
+        </div>
+      ) : null}
+
+      {continuationPause ? (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rule-strong bg-porcelain-subtle px-4 py-3 text-xs"
+        >
+          <div className="space-y-0.5">
+            <p className="font-semibold text-ink">
+              Verification paused with partial progress
+            </p>
+            <p className="text-ink-muted">{continuationPause.message}</p>
+          </div>
+          <button
+            type="button"
+            disabled={runningMode !== null}
+            onClick={() =>
+              void handleRun(runs.length > 0 ? "revalidate" : "analyze")
+            }
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-electric px-3 font-semibold text-white ss-transition hover:bg-electric-hover disabled:opacity-50"
+          >
+            Continue verification
+          </button>
+        </div>
+      ) : null}
 
       {/* Revalidation / Analysis Error (preserves prior report) */}
       {errorState ? (
