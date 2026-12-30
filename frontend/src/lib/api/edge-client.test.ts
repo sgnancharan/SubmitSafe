@@ -131,4 +131,24 @@ describe("createSubmitSafeEdgeClient", () => {
           14,
     );
   });
+
+  it("wraps raw fetch rejections (CORS/network) in actionable EdgeFunctionError", async () => {
+    const client = createSubmitSafeEdgeClient({
+      supabaseUrl: "https://example.supabase.co",
+      anonKey: "anon-key",
+      getAccessToken: async () => "jwt-token",
+      fetchFn: async () => {
+        throw new TypeError("Failed to fetch");
+      },
+    });
+
+    await assert.rejects(
+      () => client.analyzeApplication({ applicationId: "app-1" }),
+      (err: unknown) =>
+        err instanceof EdgeFunctionError &&
+        err.status === 0 &&
+        err.code === "NETWORK_ERROR" &&
+        err.message.includes("ALLOWED_ORIGINS"),
+    );
+  });
 });

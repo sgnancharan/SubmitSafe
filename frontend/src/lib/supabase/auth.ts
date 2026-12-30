@@ -60,7 +60,17 @@ export async function registerWithPreviewCode(
     };
   }
 
-  const publicEnv = options.publicEnv ?? getSupabasePublicEnv();
+  let publicEnv: SupabasePublicEnv;
+  try {
+    publicEnv = options.publicEnv ?? getSupabasePublicEnv();
+  } catch {
+    return {
+      ok: false,
+      message:
+        "Registration is temporarily unavailable due to a configuration issue. Please try again later.",
+    };
+  }
+
   const fetchImpl = options.fetchImpl ?? fetch;
   const endpoint = `${publicEnv.url.replace(/\/+$/, "")}/functions/v1/preview-register`;
   const normalizedEmail = params.email.trim().toLowerCase();
@@ -82,39 +92,60 @@ export async function registerWithPreviewCode(
       }),
     });
   } catch {
+    // Browsers intentionally suppress whether a fetch TypeError was caused by
+    // offline connectivity, DNS failure, or a blocked CORS preflight.
     return {
       ok: false,
       message:
-        "A network error occurred while creating your account. Please try again.",
+        "Could not reach the registration service. Check your internet connection or try again shortly. If this keeps happening, the service may be blocked by origin/CORS configuration.",
     };
   }
 
-  let payload: {
+  type PreviewRegisterResponsePayload = {
     ok?: boolean;
     error?: {
       code?: string;
       message?: string;
       details?: { fields?: Record<string, string> };
     };
-  } | null = null;
+  };
 
-  try {
-    payload = await response.json();
-  } catch {
-    payload = null;
+  const contentType = response.headers.get("content-type") ?? "";
+  let payload: PreviewRegisterResponsePayload | null = null;
+
+  if (contentType.includes("application/json")) {
+    try {
+      const parsed: unknown = await response.json();
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        payload = parsed as PreviewRegisterResponsePayload;
+      }
+    } catch {
+      payload = null;
+    }
   }
 
   if (!response.ok || !payload?.ok) {
     const code = payload?.error?.code;
-    const message =
-      payload?.error?.message ??
-      "Unable to create your account right now. Please try again.";
+    const serverMessage =
+      typeof payload?.error?.message === "string" &&
+      payload.error.message.trim().length > 0
+        ? payload.error.message.trim()
+        : undefined;
 
     if (code === "ACCOUNT_EXISTS" || response.status === 409) {
-      return { ok: false, message, accountExists: true };
+      return {
+        ok: false,
+        message:
+          serverMessage ??
+          "An account with this email address already exists. Please sign in instead.",
+        accountExists: true,
+      };
     }
 
     if (code === "INVALID_REGISTRATION_CODE") {
+      const message =
+        serverMessage ??
+        "Invalid registration code. Enter the 6-digit temporary preview code.";
       return {
         ok: false,
         message,
@@ -125,15 +156,84 @@ export async function registerWithPreviewCode(
     if (code === "VALIDATION_ERROR" && payload?.error?.details?.fields) {
       return {
         ok: false,
-        message,
+        message:
+          serverMessage ?? "Please check the highlighted registration fields.",
         fieldErrors: payload.error.details.fields,
       };
     }
 
-    return { ok: false, message };
+    if (response.status === 400) {
+      return {
+        ok: false,
+        message:
+          serverMessage ??
+          "Some registration details are invalid. Please review the form and try again.",
+      };
+    }
+
+    if (response.status === 401 || response.status === 403) {
+      return {
+        ok: false,
+        message:
+          serverMessage ??
+          "Registration is not authorized right now. Please check your registration code or try again later.",
+      };
+    }
+
+    if (response.status === 404) {
+      return {
+        ok: false,
+        message:
+          "The registration service endpoint could not be found. Please try again later.",
+      };
+    }
+
+    if (response.status === 429) {
+      return {
+        ok: false,
+        message:
+          serverMessage ??
+          "Too many registration attempts. Please wait a moment and try again.",
+      };
+    }
+
+    if (response.status >= 500) {
+      return {
+        ok: false,
+        message:
+          serverMessage ??
+          "The registration service encountered a temporary error. Please try again in a moment.",
+      };
+    }
+
+    if (response.ok && !payload) {
+      return {
+        ok: false,
+        message:
+          "Received an unexpected response from the registration service. Please try again shortly.",
+      };
+    }
+
+    return {
+      ok: false,
+      message:
+        serverMessage ??
+        "Unable to create your account right now. Please try again.",
+    };
   }
 
-  const client = options.client ?? createClient();
+  let client: SupabaseClient;
+  try {
+    client = options.client ?? createClient();
+  } catch {
+    return {
+      ok: false,
+      accountCreated: true,
+      message:
+        "Your account was created, but automatic sign-in could not start. Please sign in with your email and password.",
+    };
+  }
+
   const signInResult = await signInWithPassword(
     {
       email: normalizedEmail,

@@ -1,7 +1,7 @@
 import { CheckCircle2, Lock, ShieldCheck } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { StatusPill } from "@/components/design-system";
+import { BrandMark, StatusPill } from "@/components/design-system";
 
 interface AuthPorcelainShellProps {
   title: string;
@@ -33,9 +33,12 @@ export function AuthPorcelainShell({
         <div className="flex items-center justify-between">
           <Link
             href="/"
-            className="text-[22px] font-bold tracking-[-0.04em] text-white"
+            className="inline-flex items-center gap-2.5 text-[22px] font-bold tracking-[-0.04em] text-white"
           >
-            submitsafe<span className="text-electric-tint">.</span>
+            <BrandMark size="md" inverted showWordmark={false} />
+            <span>
+              submitsafe<span className="text-electric-tint">.</span>
+            </span>
           </Link>
           <span className="font-mono text-[10px] uppercase tracking-[0.06em] text-porcelain/65">
             Submit with confidence.
@@ -101,9 +104,12 @@ export function AuthPorcelainShell({
           <div className="flex items-center justify-between gap-3">
             <Link
               href="/"
-              className="text-[20px] font-bold tracking-[-0.04em] text-ink lg:hidden"
+              className="inline-flex items-center gap-2 text-[20px] font-bold tracking-[-0.04em] text-ink lg:hidden"
             >
-              submitsafe<span className="text-electric">.</span>
+              <BrandMark size="sm" showWordmark={false} />
+              <span>
+                submitsafe<span className="text-electric">.</span>
+              </span>
             </Link>
             <Link
               href="/"

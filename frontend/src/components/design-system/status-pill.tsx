@@ -4,6 +4,9 @@ export type ChecklistItemStatus =
   | "not_uploaded"
   | "uploaded"
   | "processing"
+  | "possible_match"
+  | "needs_review"
+  | "user_confirmed"
   | "needs_correction"
   | "ready"
   | "unable_to_verify";
@@ -76,6 +79,24 @@ export const CHECKLIST_STATUS_META: Record<
     label: "Processing",
     tone: "info",
     description: "Document inspection is currently running.",
+  },
+  possible_match: {
+    label: "Possible match",
+    tone: "warn",
+    description:
+      "Uploaded document may satisfy this requirement — review and confirm before treating it as matched.",
+  },
+  needs_review: {
+    label: "Needs review",
+    tone: "warn",
+    description:
+      "Automated checks could not confirm exact requirement fit; manual review is needed.",
+  },
+  user_confirmed: {
+    label: "User confirmed",
+    tone: "info",
+    description:
+      "Confirmed by you (separate from automated checks and not official legal authentication).",
   },
   needs_correction: {
     label: "Needs correction",

@@ -42,6 +42,13 @@
     "src/lib/workspace/security-guards.ts",
     "src/lib/workspace/security-guards.test.ts",
     "src/lib/workspace/analysis-continuation.ts",
-    "src/lib/workspace/analysis-continuation.test.ts"
+    "src/lib/workspace/analysis-continuation.test.ts",
+    "src/lib/research/types.ts",
+    "src/lib/research/readiness.ts",
+    "src/lib/research/readiness.test.ts",
+    "src/lib/workspace/document-matching.ts",
+    "src/lib/workspace/document-matching.test.ts",
+    "src/lib/supabase/demo-code-helpers.ts",
+    "src/lib/supabase/demo-code.test.ts"
   ]
 }

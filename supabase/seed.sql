@@ -132,3 +132,61 @@ JOIN (
 )
   ON atype.slug = v.type_slug
 ON CONFLICT (application_type_id, code) DO NOTHING;
+
+-- Modular application category registry (no fabricated official rules or URLs).
+INSERT INTO public.application_types (
+  slug,
+  name,
+  description,
+  is_active
+)
+VALUES
+  (
+    'government-scheme',
+    'Government Schemes',
+    'Central and state welfare, subsidy, housing, or financial-aid scheme applications.',
+    true
+  ),
+  (
+    'government-certificate',
+    'Government Certificates',
+    'Income, caste, domicile, residency, birth, or official clearance certificates.',
+    true
+  ),
+  (
+    'job-internship',
+    'Jobs & Internships',
+    'Public-sector recruitments, private roles, graduate programs, and internships.',
+    true
+  ),
+  (
+    'grant-fellowship',
+    'Grants & Fellowships',
+    'Research grants, innovation grants, and national or international fellowships.',
+    true
+  ),
+  (
+    'hackathon-competition',
+    'Hackathons & Competitions',
+    'Student hackathons, innovation challenges, and academic competitions.',
+    true
+  ),
+  (
+    'tender-business',
+    'Tenders & Business Applications',
+    'Vendor registrations, business licenses, MSME filings, and procurement tenders.',
+    true
+  ),
+  (
+    'visa-study-abroad',
+    'Visa & Study Abroad',
+    'Student visas, work permits, exchange programs, and consular filings.',
+    true
+  ),
+  (
+    'other-application',
+    'Other Applications',
+    'Any other legitimate official application process researched from primary sources.',
+    true
+  )
+ON CONFLICT (slug) DO NOTHING;

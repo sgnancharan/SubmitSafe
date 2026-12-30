@@ -35,6 +35,63 @@ Deno.test("authenticated CORS allows allowlisted origin and blocks unknown origi
   }
 });
 
+Deno.test("default CORS fallback allows both production origins and localhost while rejecting unknown origins", () => {
+  const prev = Deno.env.get("ALLOWED_ORIGINS");
+  Deno.env.delete("ALLOWED_ORIGINS");
+
+  try {
+    for (
+      const origin of [
+        "https://submitsafe.coded.in.net",
+        "https://submitsafe-sgnancharans-projects.vercel.app",
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+      ]
+    ) {
+      const req = new Request(
+        "http://localhost/functions/v1/preview-register",
+        {
+          method: "OPTIONS",
+          headers: { Origin: origin },
+        },
+      );
+      const res = handleCorsPreflight(req);
+      assert(
+        res !== null && res.status === 204,
+        `Expected 204 preflight for ${origin}`,
+      );
+      assert(
+        res.headers.get("Access-Control-Allow-Origin") === origin,
+        `Expected ${origin} to be reflected`,
+      );
+      assert(
+        res.headers.get("Access-Control-Allow-Headers") ===
+          "authorization, x-client-info, apikey, content-type",
+        "Expected required allowed headers",
+      );
+      assert(
+        res.headers.get("Access-Control-Allow-Origin") !== "*",
+        "Must never return wildcard origin",
+      );
+    }
+
+    const evilRes = handleCorsPreflight(
+      new Request("http://localhost/functions/v1/preview-register", {
+        method: "OPTIONS",
+        headers: { Origin: "https://evil.example" },
+      }),
+    );
+    assert(evilRes !== null && evilRes.status === 204, "Expected 204 response");
+    assert(
+      evilRes.headers.get("Access-Control-Allow-Origin") === null,
+      "Expected evil origin to be rejected",
+    );
+  } finally {
+    if (prev === undefined) Deno.env.delete("ALLOWED_ORIGINS");
+    else Deno.env.set("ALLOWED_ORIGINS", prev);
+  }
+});
+
 Deno.test("preflight sets Access-Control-Max-Age and omits wildcard on authenticated endpoints", () => {
   const req = new Request("http://localhost/functions/v1/documents", {
     method: "OPTIONS",

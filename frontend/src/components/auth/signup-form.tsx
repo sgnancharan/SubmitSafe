@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import * as React from "react";
+import { DemoCodeDialog } from "@/components/auth/demo-code-dialog";
 import { FieldError, FormStatusBanner } from "@/components/auth/form-feedback";
 import { PasswordInput } from "@/components/auth/password-input";
 import { Button } from "@/components/ui/button";
@@ -27,6 +28,11 @@ export function SignupForm() {
   const [formError, setFormError] = React.useState<string | undefined>();
   const [showSignInLink, setShowSignInLink] = React.useState(false);
   const [submitting, setSubmitting] = React.useState(false);
+  const [demoCodeOpen, setDemoCodeOpen] = React.useState(false);
+  const demoCodeTriggerRef = React.useRef<HTMLButtonElement | null>(null);
+  const closeDemoCodeDialog = React.useCallback(() => {
+    setDemoCodeOpen(false);
+  }, []);
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -202,32 +208,45 @@ export function SignupForm() {
         <Label htmlFor="signup-registration-code">
           Registration code (6 digits)
         </Label>
-        <Input
-          id="signup-registration-code"
-          name="registrationCode"
-          type="text"
-          inputMode="numeric"
-          autoComplete="one-time-code"
-          maxLength={PREVIEW_REGISTRATION_CODE_LENGTH}
-          placeholder="Enter 6-digit preview code"
-          value={registrationCode}
-          onChange={(e) =>
-            setRegistrationCode(
-              e.target.value
-                .replace(/\D/g, "")
-                .slice(0, PREVIEW_REGISTRATION_CODE_LENGTH),
-            )
-          }
-          aria-invalid={Boolean(fieldErrors.registrationCode)}
-          aria-describedby={
-            fieldErrors.registrationCode
-              ? "signup-registration-code-error"
-              : "signup-registration-code-hint"
-          }
-          disabled={submitting}
-          className="h-10 bg-background/60 font-mono tracking-[0.25em]"
-          required
-        />
+        <div className="flex items-center gap-2">
+          <Input
+            id="signup-registration-code"
+            name="registrationCode"
+            type="text"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            maxLength={PREVIEW_REGISTRATION_CODE_LENGTH}
+            placeholder="Enter 6-digit preview code"
+            value={registrationCode}
+            onChange={(e) =>
+              setRegistrationCode(
+                e.target.value
+                  .replace(/\D/g, "")
+                  .slice(0, PREVIEW_REGISTRATION_CODE_LENGTH),
+              )
+            }
+            aria-invalid={Boolean(fieldErrors.registrationCode)}
+            aria-describedby={
+              fieldErrors.registrationCode
+                ? "signup-registration-code-error"
+                : "signup-registration-code-hint"
+            }
+            disabled={submitting}
+            className="h-10 min-w-0 flex-1 bg-background/60 font-mono tracking-[0.25em]"
+            required
+          />
+          <Button
+            ref={demoCodeTriggerRef}
+            type="button"
+            variant="outline"
+            onClick={() => setDemoCodeOpen(true)}
+            aria-haspopup="dialog"
+            aria-expanded={demoCodeOpen}
+            className="h-10 shrink-0 border-electric-tint bg-electric-wash px-3 text-xs font-semibold text-electric hover:bg-electric-tint/70 hover:text-electric-hover"
+          >
+            Demo code?
+          </Button>
+        </div>
         <p
           id="signup-registration-code-hint"
           className="text-[11px] text-muted-foreground"
@@ -239,6 +258,12 @@ export function SignupForm() {
           message={fieldErrors.registrationCode}
         />
       </div>
+
+      <DemoCodeDialog
+        open={demoCodeOpen}
+        onClose={closeDemoCodeDialog}
+        triggerRef={demoCodeTriggerRef}
+      />
 
       <Button
         type="submit"

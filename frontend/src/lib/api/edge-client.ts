@@ -300,17 +300,26 @@ async function callEdgeFunction<T>(
     : getSupabasePublicEnv();
 
   const fetchFn = deps.fetchFn ?? fetch;
-  const response = await fetchFn(`${env.url}/functions/v1/${path}`, {
-    method: init.method,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      apikey: env.anonKey,
-      ...(init.body !== undefined
-        ? { "Content-Type": "application/json" }
-        : {}),
-    },
-    ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
-  });
+  let response: Response;
+  try {
+    response = await fetchFn(`${env.url}/functions/v1/${path}`, {
+      method: init.method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        apikey: env.anonKey,
+        ...(init.body !== undefined
+          ? { "Content-Type": "application/json" }
+          : {}),
+      },
+      ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+    });
+  } catch {
+    throw new EdgeFunctionError(0, {
+      code: "NETWORK_ERROR",
+      message:
+        "Unable to reach SUBMITSAFE verification services. Check your connection — and if you are on a preview URL or alternate port, confirm its origin is allowed in Supabase ALLOWED_ORIGINS.",
+    });
+  }
 
   const payload = (await response.json().catch(() => null)) as
     | { error?: EdgeApiError }

@@ -299,4 +299,79 @@ describe("registerWithPreviewCode", () => {
     assert.equal(signInFailRes.ok, false);
     assert.equal(signInFailRes.accountCreated, true);
   });
+
+  it("distinguishes network/CORS, 404, 429, 502, and non-JSON responses", async () => {
+    const baseInput = {
+      fullName: "Alex Rivera",
+      email: "alex@university.edu",
+      password: "Password123",
+      confirmPassword: "Password123",
+      registrationCode: "000000",
+    };
+    const { client } = makeMockClient();
+
+    const networkRes = await registerWithPreviewCode(baseInput, {
+      client,
+      publicEnv,
+      fetchImpl: () => Promise.reject(new TypeError("Failed to fetch")),
+    });
+    assert.equal(networkRes.ok, false);
+    assert.match(networkRes.message ?? "", /origin\/CORS/i);
+
+    const notFoundRes = await registerWithPreviewCode(baseInput, {
+      client,
+      publicEnv,
+      fetchImpl: () =>
+        Promise.resolve(
+          new Response("Not Found", {
+            status: 404,
+            headers: { "Content-Type": "text/plain" },
+          }),
+        ),
+    });
+    assert.equal(notFoundRes.ok, false);
+    assert.match(notFoundRes.message ?? "", /endpoint could not be found/i);
+
+    const rateLimitRes = await registerWithPreviewCode(baseInput, {
+      client,
+      publicEnv,
+      fetchImpl: () =>
+        Promise.resolve(
+          new Response("", {
+            status: 429,
+            headers: { "Content-Type": "text/plain" },
+          }),
+        ),
+    });
+    assert.equal(rateLimitRes.ok, false);
+    assert.match(rateLimitRes.message ?? "", /Too many registration attempts/i);
+
+    const serverErrRes = await registerWithPreviewCode(baseInput, {
+      client,
+      publicEnv,
+      fetchImpl: () =>
+        Promise.resolve(
+          new Response("<html>502 Bad Gateway</html>", {
+            status: 502,
+            headers: { "Content-Type": "text/html" },
+          }),
+        ),
+    });
+    assert.equal(serverErrRes.ok, false);
+    assert.match(serverErrRes.message ?? "", /temporary error/i);
+
+    const nonJsonOkRes = await registerWithPreviewCode(baseInput, {
+      client,
+      publicEnv,
+      fetchImpl: () =>
+        Promise.resolve(
+          new Response("<html>unexpected</html>", {
+            status: 200,
+            headers: { "Content-Type": "text/html" },
+          }),
+        ),
+    });
+    assert.equal(nonJsonOkRes.ok, false);
+    assert.match(nonJsonOkRes.message ?? "", /unexpected response/i);
+  });
 });

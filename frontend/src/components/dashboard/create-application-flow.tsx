@@ -18,6 +18,11 @@ import {
 import * as React from "react";
 import { cn } from "cn";
 import { ErrorStateBanner, StatusPill } from "@/components/design-system";
+import { promoteResearchToApplication } from "@/lib/research/client";
+import {
+  type CreateApplicationFromResearchContext,
+  importResearchIntoNewApplication,
+} from "@/lib/research/readiness";
 import { createClient } from "@/lib/supabase/client";
 import {
   validateApplicationDraft,
@@ -33,7 +38,11 @@ interface CreateApplicationFlowProps {
   onClose: () => void;
   applicationTypes: ApplicationTypeSummary[];
   starterTemplates: SystemRequirementSummary[];
-  onCreated: (created: ApplicationSummary) => void;
+  researchContext?: CreateApplicationFromResearchContext | null;
+  onCreated: (
+    created: ApplicationSummary,
+    meta?: { fromResearch?: boolean; importedCount?: number },
+  ) => void;
 }
 
 type CreationStep = 1 | 2 | 3;
@@ -75,6 +84,7 @@ export function CreateApplicationFlow({
   onClose,
   applicationTypes,
   starterTemplates,
+  researchContext = null,
   onCreated,
 }: CreateApplicationFlowProps) {
   const [step, setStep] = React.useState<CreationStep>(1);
@@ -84,10 +94,52 @@ export function CreateApplicationFlow({
   );
   const [stepError, setStepError] = React.useState<string | null>(null);
   const [submitError, setSubmitError] = React.useState<string | null>(null);
+  const [submitStage, setSubmitStage] = React.useState<
+    "idle" | "creating" | "importing"
+  >("idle");
+  const [importError, setImportError] = React.useState<string | null>(null);
+  const [createdPendingImport, setCreatedPendingImport] =
+    React.useState<ApplicationSummary | null>(null);
   const [submitting, setSubmitting] = React.useState(false);
 
   const inFlightRef = React.useRef(false);
   const titleInputRef = React.useRef<HTMLInputElement>(null);
+
+  // Sync suggested title & closest matching application type when opening from research.
+  const trackedResearchKey = open
+    ? `open:${researchContext?.researchJobId ?? "blank"}`
+    : "closed";
+  const [prevResearchKey, setPrevResearchKey] =
+    React.useState(trackedResearchKey);
+  if (trackedResearchKey !== prevResearchKey) {
+    setPrevResearchKey(trackedResearchKey);
+    setCreatedPendingImport(null);
+    setImportError(null);
+    setSubmitError(null);
+    setSubmitStage("idle");
+    if (open && researchContext) {
+      setTitle(researchContext.suggestedTitle);
+      const exactMatch = applicationTypes.find(
+        (t) => t.slug === researchContext.categorySlug,
+      );
+      const customFallback = applicationTypes.find(
+        (t) => t.slug === "custom-guideline-check",
+      );
+      const chosen = exactMatch ?? customFallback ?? applicationTypes[0];
+      if (chosen) {
+        setSelectedTypeId(chosen.id);
+      }
+      setStep(1);
+    } else if (open && !researchContext) {
+      setTitle("");
+      if (applicationTypes[0]) {
+        setSelectedTypeId(applicationTypes[0].id);
+      }
+      setStep(1);
+    } else if (!open) {
+      setStep(1);
+    }
+  }
 
   const effectiveSelectedTypeId =
     selectedTypeId || applicationTypes[0]?.id || "";
@@ -141,10 +193,62 @@ export function CreateApplicationFlow({
     setStep(2);
   }
 
+  async function runImportAndFinish(created: ApplicationSummary) {
+    if (!researchContext) {
+      setTitle("");
+      setStep(1);
+      onCreated(created);
+      return;
+    }
+
+    setSubmitStage("importing");
+    setImportError(null);
+    const outcome = await importResearchIntoNewApplication({
+      jobId: researchContext.researchJobId,
+      applicationId: created.id,
+      promoteFn: promoteResearchToApplication,
+    });
+
+    if (!outcome.ok) {
+      setCreatedPendingImport(created);
+      setImportError(outcome.errorMessage);
+      return;
+    }
+
+    const updatedCreated: ApplicationSummary = {
+      ...created,
+      confirmed_requirement_count: created.confirmed_requirement_count,
+    };
+    setCreatedPendingImport(null);
+    setImportError(null);
+    setTitle("");
+    setStep(1);
+    onCreated(updatedCreated, {
+      fromResearch: true,
+      importedCount: outcome.importedCount,
+    });
+  }
+
   async function handleCreateSubmit() {
     if (inFlightRef.current) {
       return;
     }
+
+    // Retry path: reuse the already-created application (never create duplicates).
+    if (createdPendingImport) {
+      inFlightRef.current = true;
+      setSubmitting(true);
+      setSubmitError(null);
+      try {
+        await runImportAndFinish(createdPendingImport);
+      } finally {
+        inFlightRef.current = false;
+        setSubmitting(false);
+        setSubmitStage("idle");
+      }
+      return;
+    }
+
     const result = validateApplicationDraft({
       title,
       applicationTypeId: effectiveSelectedTypeId,
@@ -157,7 +261,9 @@ export function CreateApplicationFlow({
 
     inFlightRef.current = true;
     setSubmitting(true);
+    setSubmitStage("creating");
     setSubmitError(null);
+    setImportError(null);
 
     try {
       const supabase = createClient();
@@ -189,9 +295,7 @@ export function CreateApplicationFlow({
         open_issue_count: null,
       };
 
-      setTitle("");
-      setStep(1);
-      onCreated(created);
+      await runImportAndFinish(created);
     } catch {
       setSubmitError(
         "A network error occurred while creating your application. Please try again.",
@@ -199,7 +303,22 @@ export function CreateApplicationFlow({
     } finally {
       inFlightRef.current = false;
       setSubmitting(false);
+      setSubmitStage("idle");
     }
+  }
+
+  function handleSafeClose() {
+    if (submitting) return;
+    if (createdPendingImport) {
+      const created = createdPendingImport;
+      setCreatedPendingImport(null);
+      setImportError(null);
+      setTitle("");
+      setStep(1);
+      onCreated(created, { fromResearch: true, importedCount: 0 });
+      return;
+    }
+    onClose();
   }
 
   return (
@@ -207,7 +326,7 @@ export function CreateApplicationFlow({
       className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 p-4 backdrop-blur-[2px]"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !submitting) {
-          onClose();
+          handleSafeClose();
         }
       }}
     >
@@ -236,7 +355,7 @@ export function CreateApplicationFlow({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleSafeClose}
             disabled={submitting}
             aria-label="Close application creation dialog"
             className="grid size-8 shrink-0 place-items-center rounded-lg border border-rule text-ink-muted ss-transition hover:border-ink hover:text-ink disabled:opacity-50"
@@ -286,6 +405,20 @@ export function CreateApplicationFlow({
 
         {/* Step Body */}
         <div className="flex-1 overflow-y-auto px-6 py-5">
+          {researchContext && applicationTypes.length > 0 ? (
+            <div className="mb-4 rounded-xl border border-electric-tint bg-electric-wash px-3.5 py-2.5 text-xs text-ink">
+              <strong className="font-semibold">
+                Linked to your research:
+              </strong>{" "}
+              Creating this workspace will automatically import{" "}
+              <strong>{researchContext.eligibleRequirementCount}</strong>{" "}
+              researched requirement
+              {researchContext.eligibleRequirementCount === 1 ? "" : "s"} as
+              proposed drafts for review. Existing verification statuses and
+              source evidence are preserved.
+            </div>
+          ) : null}
+
           {applicationTypes.length === 0 ? (
             <div className="flex items-start gap-3 rounded-xl border border-warning-border bg-warning-bg p-4 text-xs text-ink">
               <AlertCircle
@@ -586,6 +719,33 @@ export function CreateApplicationFlow({
                   onRetry={() => void handleCreateSubmit()}
                 />
               ) : null}
+
+              {importError && createdPendingImport ? (
+                <div className="space-y-2">
+                  <ErrorStateBanner
+                    title="Workspace created — requirement import failed"
+                    message={importError}
+                    onRetry={() => void handleCreateSubmit()}
+                  />
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => {
+                        const created = createdPendingImport;
+                        setCreatedPendingImport(null);
+                        setImportError(null);
+                        setTitle("");
+                        setStep(1);
+                        onCreated(created, { fromResearch: true, importedCount: 0 });
+                      }}
+                      className="text-xs font-medium text-electric hover:underline"
+                    >
+                      Open workspace anyway →
+                    </button>
+                  </div>
+                </div>
+              ) : null}
             </div>
           )}
         </div>
@@ -650,7 +810,19 @@ export function CreateApplicationFlow({
                       className="size-3.5 animate-spin"
                       aria-hidden="true"
                     />
-                    Creating workspace...
+                    {submitStage === "importing"
+                      ? "Importing requirements..."
+                      : "Creating workspace..."}
+                  </>
+                ) : createdPendingImport ? (
+                  <>
+                    Retry requirement import
+                    <ArrowRight className="size-3.5" aria-hidden="true" />
+                  </>
+                ) : researchContext ? (
+                  <>
+                    Create &amp; import requirements
+                    <ArrowRight className="size-3.5" aria-hidden="true" />
                   </>
                 ) : (
                   <>

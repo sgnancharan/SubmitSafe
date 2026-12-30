@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
+import { connection } from "next/server";
 import { Suspense } from "react";
 import { DashboardApplications } from "@/components/dashboard/dashboard-applications";
 import { createClient, getVerifiedUser } from "@/lib/supabase/server";
@@ -11,6 +12,8 @@ export const metadata: Metadata = {
 };
 
 async function DashboardContent() {
+  // Opt authenticated request-time checks out of Cache Components prerendering.
+  await connection();
   const user = await getVerifiedUser();
   if (!user) {
     redirect("/login?next=/dashboard");

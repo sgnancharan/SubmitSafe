@@ -306,6 +306,16 @@ export function formatRevalidationError(err: unknown): {
         ? Math.ceil(detailsObj.retryAfterSeconds)
         : null;
 
+    if (err.status === 0 || err.code === "NETWORK_ERROR") {
+      return {
+        title: "Unable to reach verification service",
+        message:
+          err.message ||
+          "Could not connect to the verification backend. Check your connection and confirm this site origin is permitted by CORS (ALLOWED_ORIGINS).",
+        retryable: true,
+      };
+    }
+
     if (err.status === 429 || err.code === "RATE_LIMITED") {
       return {
         title: "Too many requests",

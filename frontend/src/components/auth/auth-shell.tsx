@@ -1,6 +1,6 @@
 import Link from "next/link";
-import { ShieldCheck } from "lucide-react";
 import type { ReactNode } from "react";
+import { BrandMark } from "@/components/design-system/brand-mark";
 import {
   Card,
   CardContent,
@@ -32,12 +32,9 @@ export function AuthShell({
       <div className="mb-6 flex items-center justify-between">
         <Link
           href="/"
-          className="inline-flex items-center gap-2.5 text-sm font-semibold tracking-tight text-foreground transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md"
+          className="inline-flex items-center transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md"
         >
-          <span className="flex size-8 items-center justify-center rounded-lg border border-primary/30 bg-primary/15 text-primary">
-            <ShieldCheck className="size-4" aria-hidden="true" />
-          </span>
-          <span>SUBMITSAFE</span>
+          <BrandMark size="md" showWordmark />
         </Link>
         {badge ? (
           <span className="rounded-full border border-border bg-secondary/70 px-2.5 py-0.5 text-xs font-medium text-muted-foreground">

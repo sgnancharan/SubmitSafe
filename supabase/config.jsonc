@@ -564,6 +564,20 @@
       "verify_jwt": false,
       "import_map": "./functions/preview-register/deno.json",
       "entrypoint": "./functions/preview-register/index.ts"
+    },
+    "intake-chat": {
+      "enabled": true,
+      // Validated in-function via requireAuthenticatedUser() for asymmetric JWT key compatibility.
+      "verify_jwt": false,
+      "import_map": "./functions/intake-chat/deno.json",
+      "entrypoint": "./functions/intake-chat/index.ts"
+    },
+    "research": {
+      "enabled": true,
+      // Validated in-function via requireAuthenticatedUser() for asymmetric JWT key compatibility.
+      "verify_jwt": false,
+      "import_map": "./functions/research/deno.json",
+      "entrypoint": "./functions/research/index.ts"
     }
   }
 }
