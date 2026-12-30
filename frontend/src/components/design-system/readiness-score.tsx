@@ -39,7 +39,10 @@ export function ReadinessScorePanel({
             Checklist readiness score
           </span>
           <div className="flex flex-wrap items-baseline gap-2.5">
-            <span className="text-3xl font-bold tracking-tight text-ink tabular-nums">
+            <span
+              key={total}
+              className="ss-score-settle text-3xl font-bold tracking-tight text-ink tabular-nums"
+            >
               {total}
               <span className="text-lg font-medium text-ink-subtle">/{max}</span>
             </span>

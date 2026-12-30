@@ -13,6 +13,7 @@ import { SmartDocumentChecklist } from "@/components/workspace/smart-document-ch
 import { SmartFixCenter } from "@/components/workspace/smart-fix-center";
 import { WorkspaceShell } from "@/components/workspace/workspace-shell";
 import { buildChecklistViewModel } from "@/lib/workspace/checklist-adapter";
+import { deriveApplicationJourney } from "@/lib/workspace/journey-state";
 import type { WorkspaceBootstrapData } from "@/lib/workspace/server-queries";
 
 type WorkspaceTab =
@@ -59,6 +60,49 @@ export function ApplicationWorkspace({
     data.verificationRuns.find((r) => !r.is_stale) ??
     data.verificationRuns[0] ??
     null;
+
+  const unresolvedBlockingCount = activeRun
+    ? data.latestFindings.filter(
+        (f) =>
+          f.user_review_status !== "resolved" &&
+          f.user_review_status !== "dismissed" &&
+          (f.severity === "critical" || f.severity === "error"),
+      ).length
+    : 0;
+
+  const unresolvedWarningCount = activeRun
+    ? data.latestFindings.filter(
+        (f) =>
+          f.user_review_status !== "resolved" &&
+          f.user_review_status !== "dismissed" &&
+          f.severity === "warning",
+      ).length
+    : 0;
+
+  const journey = React.useMemo(
+    () =>
+      deriveApplicationJourney({
+        totalConfirmed: checklistSummary.totalConfirmed,
+        missingRequiredCount: checklistSummary.confirmedItems.filter(
+          (i) => i.status === "not_uploaded" && i.mandatoryStatus === "required",
+        ).length,
+        hasAnyCompletedRun: Boolean(activeRun && activeRun.status === "completed"),
+        isRunStale: Boolean(activeRun?.is_stale),
+        overallReadiness: activeRun?.overall_readiness ?? null,
+        unresolvedBlockingCount,
+        unresolvedWarningCount,
+        hasUnreadableDocument: checklistSummary.confirmedItems.some(
+          (i) => i.status === "unable_to_verify",
+        ),
+      }),
+    [
+      checklistSummary.totalConfirmed,
+      checklistSummary.confirmedItems,
+      activeRun,
+      unresolvedBlockingCount,
+      unresolvedWarningCount,
+    ],
+  );
 
   function refreshWorkspace() {
     router.refresh();
@@ -203,15 +247,9 @@ export function ApplicationWorkspace({
             isRunStale={Boolean(activeRun?.is_stale)}
             hasActiveRun={Boolean(activeRun)}
             blockingFindingsCount={
-              activeRun && !activeRun.is_stale
-                ? data.latestFindings.filter(
-                    (f) =>
-                      f.user_review_status !== "resolved" &&
-                      f.user_review_status !== "dismissed" &&
-                      (f.severity === "critical" || f.severity === "error"),
-                  ).length
-                : 0
+              activeRun && !activeRun.is_stale ? unresolvedBlockingCount : 0
             }
+            journey={journey}
             onRefresh={refreshWorkspace}
             onNavigateTab={(t) => setActiveTab(t)}
             onOpenMobileAssistant={() => setMobileAssistantOpen(true)}

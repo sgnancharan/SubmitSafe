@@ -266,6 +266,11 @@ function deriveItemStatus(params: {
     return "not_uploaded";
   }
 
+  // Migration 0010 (`origin/backend-dev` `7b065a2`): durable terminal deletion state.
+  if ((matchedDocument.processing_status as string) === "deleting") {
+    return "not_uploaded";
+  }
+
   if (matchedDocument.processing_status === "processing") {
     return "processing";
   }

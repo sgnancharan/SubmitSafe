@@ -3,7 +3,6 @@
 import {
   AlertTriangle,
   ArrowRight,
-  ExternalLink,
   Eye,
   Loader2,
   RefreshCw,
@@ -16,9 +15,9 @@ import { cn } from "cn";
 import {
   EmptyStatePanel,
   ErrorStateBanner,
-  PorcelainDialog,
   StatusPill,
 } from "@/components/design-system";
+import { DocumentViewerDialog } from "@/components/workspace/document-viewer-dialog";
 import { getBrowserEdgeClient } from "@/lib/api/browser-edge-client";
 import type {
   UserReviewStatus,
@@ -569,6 +568,11 @@ export function SmartFixCenter({
                                 Side-by-side extracted evidence ·{" "}
                                 {crossEv.fieldLabel}
                               </span>
+                              {isStale ? (
+                                <StatusPill tone="warn">
+                                  Prior verification evidence
+                                </StatusPill>
+                              ) : null}
                             </div>
                             <div className="grid gap-2.5 sm:grid-cols-2">
                               <div className="space-y-1.5 rounded-lg border border-rule-strong bg-card p-3">
@@ -759,52 +763,27 @@ export function SmartFixCenter({
         </div>
       )}
 
-      {/* Authenticated Short-Lived Signed URL Preview Dialog */}
-      <PorcelainDialog
+      {/* Professional Document Viewer Dialog (Enhancement 04) */}
+      <DocumentViewerDialog
         open={Boolean(previewState)}
-        onClose={() => setPreviewState(null)}
         title={previewState?.title ?? "Document preview"}
-        description={previewState?.filename}
-        footer={
-          previewState?.url ? (
-            <a
-              href={previewState.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-electric px-3 text-xs font-semibold text-white hover:bg-electric-hover"
-            >
-              Open in new tab
-              <ExternalLink className="size-3.5" aria-hidden="true" />
-            </a>
-          ) : undefined
+        filename={previewState?.filename ?? ""}
+        mimeType={previewState?.mimeType ?? ""}
+        url={previewState?.url ?? null}
+        loading={previewState?.loading ?? false}
+        error={previewState?.error ?? null}
+        onClose={() => setPreviewState(null)}
+        onRetry={
+          previewState?.filename
+            ? () => {
+                const match = documents.find(
+                  (d) => d.original_filename === previewState.filename,
+                );
+                if (match) void handlePreviewDoc(match);
+              }
+            : undefined
         }
-      >
-        {previewState?.loading ? (
-          <p className="py-6 text-center text-xs text-ink-muted">
-            Generating short-lived signed preview URL…
-          </p>
-        ) : previewState?.error ? (
-          <ErrorStateBanner
-            title="Preview unavailable"
-            message={previewState.error}
-          />
-        ) : previewState?.url ? (
-          previewState.mimeType.startsWith("image/") ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={previewState.url}
-              alt={previewState.title}
-              className="max-h-[420px] w-full rounded-lg border border-rule bg-porcelain object-contain"
-            />
-          ) : (
-            <iframe
-              src={previewState.url}
-              title={previewState.title}
-              className="h-[420px] w-full rounded-lg border border-rule bg-porcelain"
-            />
-          )
-        ) : null}
-      </PorcelainDialog>
+      />
     </div>
   );
 }

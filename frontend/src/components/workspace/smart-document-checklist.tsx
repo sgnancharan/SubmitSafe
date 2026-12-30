@@ -20,9 +20,9 @@ import {
   EmptyStatePanel,
   ErrorStateBanner,
   LinearProgress,
-  PorcelainDialog,
-  StatusPill,
 } from "@/components/design-system";
+import { DocumentViewerDialog } from "@/components/workspace/document-viewer-dialog";
+import { JourneyIndicator } from "@/components/workspace/journey-indicator";
 import { getBrowserEdgeClient } from "@/lib/api/browser-edge-client";
 import { EdgeFunctionError } from "@/lib/api/edge-client";
 import { createClient } from "@/lib/supabase/client";
@@ -37,6 +37,7 @@ import {
   formatFileSize,
   validateDocumentFileForUpload,
 } from "@/lib/workspace/document-helpers";
+import type { JourneyStateResult } from "@/lib/workspace/journey-state";
 import { uploadDocumentDirectToStorage } from "@/lib/workspace/storage-upload";
 
 type ChecklistFilter = "all" | "missing" | "needs_action" | "ready";
@@ -51,6 +52,7 @@ interface SmartDocumentChecklistProps {
   isRunStale?: boolean;
   hasActiveRun?: boolean;
   blockingFindingsCount?: number;
+  journey?: JourneyStateResult;
   onRefresh: () => void;
   onNavigateTab: (
     tab: "documents" | "requirements" | "analysis" | "fixes",
@@ -94,6 +96,7 @@ export function SmartDocumentChecklist({
   isRunStale = false,
   hasActiveRun = false,
   blockingFindingsCount = 0,
+  journey,
   onRefresh,
   onNavigateTab,
 }: SmartDocumentChecklistProps) {
@@ -114,6 +117,7 @@ export function SmartDocumentChecklist({
     message: string;
   } | null>(null);
   const [previewState, setPreviewState] = React.useState<{
+    item: ChecklistItemViewModel;
     title: string;
     filename: string;
     url: string | null;
@@ -222,6 +226,7 @@ export function SmartDocumentChecklist({
     const doc = item.matchedDocument;
     if (!doc) return;
     setPreviewState({
+      item,
       title: item.title,
       filename: doc.original_filename,
       url: null,
@@ -624,12 +629,15 @@ export function SmartDocumentChecklist({
           type="button"
           disabled={busyLabel !== null}
           onClick={dominantAction.onClick}
-          className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-electric px-3.5 text-xs font-semibold text-white ss-transition hover:bg-electric-hover disabled:cursor-not-allowed disabled:opacity-50"
+          className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-electric px-3.5 text-xs font-semibold text-white ss-transition hover:bg-electric-hover active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-50"
         >
           <DominantIcon className="size-3.5" aria-hidden="true" />
           {dominantAction.label}
         </button>
       </div>
+
+      {/* Compact Preparation Journey Indicator (Enhancement 02) */}
+      {journey ? <JourneyIndicator journey={journey} /> : null}
 
       {/* Compact Progress Strip (unambiguous metrics) */}
       <div className="space-y-1.5">
@@ -819,56 +827,22 @@ export function SmartDocumentChecklist({
         </p>
       ) : null}
 
-      {/* Authenticated Short-Lived Signed URL Preview Dialog */}
-      <PorcelainDialog
+      {/* Professional Document Viewer Dialog (Enhancement 04) */}
+      <DocumentViewerDialog
         open={Boolean(previewState)}
-        onClose={() => setPreviewState(null)}
         title={previewState?.title ?? "Document preview"}
-        description={previewState?.filename}
-        footer={
-          previewState?.url ? (
-            <a
-              href={previewState.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-electric px-3 text-xs font-semibold text-white hover:bg-electric-hover"
-            >
-              Open in new tab
-              <ExternalLink className="size-3.5" aria-hidden="true" />
-            </a>
-          ) : undefined
+        filename={previewState?.filename ?? ""}
+        mimeType={previewState?.mimeType ?? ""}
+        url={previewState?.url ?? null}
+        loading={previewState?.loading ?? false}
+        error={previewState?.error ?? null}
+        onClose={() => setPreviewState(null)}
+        onRetry={
+          previewState?.item
+            ? () => void handlePreviewDocument(previewState.item)
+            : undefined
         }
-      >
-        {previewState?.loading ? (
-          <p className="py-6 text-center text-xs text-ink-muted">
-            Generating short-lived signed preview URL…
-          </p>
-        ) : previewState?.error ? (
-          <ErrorStateBanner
-            title="Preview unavailable"
-            message={previewState.error}
-          />
-        ) : previewState?.url ? (
-          previewState.mimeType.startsWith("image/") ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={previewState.url}
-              alt={previewState.title}
-              className="max-h-[420px] w-full rounded-lg border border-rule bg-porcelain object-contain"
-            />
-          ) : (
-            <div className="space-y-3 py-2 text-xs text-ink-muted">
-              <p>
-                Signed preview URL generated (valid for 60 seconds). Open in a
-                new tab to view the PDF securely.
-              </p>
-              <StatusPill tone="ok" showDot>
-                Private Storage signed link
-              </StatusPill>
-            </div>
-          )
-        ) : null}
-      </PorcelainDialog>
+      />
     </div>
   );
 }
