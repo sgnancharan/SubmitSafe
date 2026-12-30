@@ -13,8 +13,8 @@ export default function SignupPage() {
     <AuthPorcelainShell
       title="Create your SUBMITSAFE account"
       description="Start organizing and verifying your application documents with confidence."
-      badge="Email confirmation"
-      footer="Password requires at least 8 characters with letters and numbers. Documents remain in private storage where supported."
+      badge="Temporary preview access"
+      footer="Password requires at least 8 characters with letters and numbers. Preview registration code is a temporary demo shortcut and does not verify email ownership."
     >
       <SignupForm />
     </AuthPorcelainShell>

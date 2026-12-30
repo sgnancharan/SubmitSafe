@@ -557,6 +557,13 @@
       "verify_jwt": false,
       "import_map": "./functions/assistant/deno.json",
       "entrypoint": "./functions/assistant/index.ts"
+    },
+    "preview-register": {
+      "enabled": true,
+      // Public unauthenticated endpoint gated by PREVIEW_REGISTRATION_ENABLED + PREVIEW_REGISTRATION_CODE secrets.
+      "verify_jwt": false,
+      "import_map": "./functions/preview-register/deno.json",
+      "entrypoint": "./functions/preview-register/index.ts"
     }
   }
 }

@@ -1,9 +1,13 @@
 export const EMAIL_OTP_LENGTH = 8;
+export const PREVIEW_REGISTRATION_CODE_LENGTH = 6;
 export const MIN_PASSWORD_LENGTH = 8;
 export const MAX_PASSWORD_LENGTH = 128;
 export const RESEND_COOLDOWN_SECONDS = 60;
 
 const OTP_PATTERN = new RegExp(`^\\d{${EMAIL_OTP_LENGTH}}$`);
+const PREVIEW_CODE_PATTERN = new RegExp(
+  `^\\d{${PREVIEW_REGISTRATION_CODE_LENGTH}}$`,
+);
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export type VerifyEmailOtpType = "signup" | "email" | "recovery";
@@ -60,6 +64,15 @@ export function buildAuthCallbackUrl(origin: string, nextPath = "/"): string {
 export function normalizeEmailOtpToken(token: string): string | null {
   const trimmed = token.trim();
   return OTP_PATTERN.test(trimmed) ? trimmed : null;
+}
+
+/**
+ * Validates that a temporary preview registration code matches the 6-digit format.
+ * Server-side verification in the `preview-register` Edge Function is authoritative.
+ */
+export function normalizePreviewRegistrationCode(code: string): string | null {
+  const trimmed = code.trim();
+  return PREVIEW_CODE_PATTERN.test(trimmed) ? trimmed : null;
 }
 
 /**
@@ -132,6 +145,30 @@ export function validateSignupInput(input: {
     errors.confirmPassword = "Confirm your password.";
   } else if (input.password !== input.confirmPassword) {
     errors.confirmPassword = "Passwords do not match.";
+  }
+
+  return errors;
+}
+
+export function validatePreviewRegistrationInput(input: {
+  fullName: string;
+  email: string;
+  password: string;
+  confirmPassword: string;
+  registrationCode: string;
+}): Record<string, string> {
+  const errors = validateSignupInput({
+    fullName: input.fullName,
+    email: input.email,
+    password: input.password,
+    confirmPassword: input.confirmPassword,
+  });
+
+  const trimmedCode = input.registrationCode.trim();
+  if (!trimmedCode) {
+    errors.registrationCode = "Registration code is required.";
+  } else if (!PREVIEW_CODE_PATTERN.test(trimmedCode)) {
+    errors.registrationCode = `Registration code must be exactly ${PREVIEW_REGISTRATION_CODE_LENGTH} digits.`;
   }
 
   return errors;

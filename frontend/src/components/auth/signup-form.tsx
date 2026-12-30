@@ -3,16 +3,16 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import * as React from "react";
-import { FormStatusBanner, FieldError } from "@/components/auth/form-feedback";
+import { FieldError, FormStatusBanner } from "@/components/auth/form-feedback";
 import { PasswordInput } from "@/components/auth/password-input";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { signUpWithPassword } from "@/lib/supabase/auth";
-import { validateSignupInput } from "@/lib/supabase/auth-helpers";
-
-const PENDING_EMAIL_KEY = "submitsafe.pending_verification_email";
-const PENDING_SENT_AT_KEY = "submitsafe.pending_verification_sent_at";
+import { registerWithPreviewCode } from "@/lib/supabase/auth";
+import {
+  PREVIEW_REGISTRATION_CODE_LENGTH,
+  validatePreviewRegistrationInput,
+} from "@/lib/supabase/auth-helpers";
 
 export function SignupForm() {
   const router = useRouter();
@@ -20,21 +20,25 @@ export function SignupForm() {
   const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
   const [confirmPassword, setConfirmPassword] = React.useState("");
+  const [registrationCode, setRegistrationCode] = React.useState("");
   const [fieldErrors, setFieldErrors] = React.useState<Record<string, string>>(
     {},
   );
   const [formError, setFormError] = React.useState<string | undefined>();
+  const [showSignInLink, setShowSignInLink] = React.useState(false);
   const [submitting, setSubmitting] = React.useState(false);
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setFormError(undefined);
+    setShowSignInLink(false);
 
-    const errors = validateSignupInput({
+    const errors = validatePreviewRegistrationInput({
       fullName,
       email,
       password,
       confirmPassword,
+      registrationCode,
     });
 
     if (Object.keys(errors).length > 0) {
@@ -46,39 +50,30 @@ export function SignupForm() {
     setSubmitting(true);
 
     try {
-      const normalizedEmail = email.trim();
-      const result = await signUpWithPassword({
+      const result = await registerWithPreviewCode({
         fullName: fullName.trim(),
-        email: normalizedEmail,
+        email: email.trim(),
         password,
-        redirectOrigin: window.location.origin,
+        confirmPassword,
+        registrationCode: registrationCode.trim(),
       });
 
       if (!result.ok) {
+        if (result.fieldErrors) {
+          setFieldErrors(result.fieldErrors);
+        }
         setFormError(
           result.message ??
             "Unable to create your account right now. Please try again.",
         );
-        return;
-      }
-
-      if (!result.requiresEmailConfirmation) {
-        router.replace("/dashboard");
-        router.refresh();
-        return;
-      }
-
-      try {
-        window.sessionStorage.setItem(PENDING_EMAIL_KEY, normalizedEmail);
-        window.sessionStorage.setItem(
-          PENDING_SENT_AT_KEY,
-          String(Date.now()),
+        setShowSignInLink(
+          Boolean(result.accountExists || result.accountCreated),
         );
-      } catch {
-        // Ignore sessionStorage restrictions in private browsing contexts.
+        return;
       }
 
-      router.push("/verify-email?sent=1");
+      router.replace("/dashboard");
+      router.refresh();
     } catch {
       setFormError(
         "A network error occurred while creating your account. Please try again.",
@@ -90,7 +85,27 @@ export function SignupForm() {
 
   return (
     <form onSubmit={handleSubmit} noValidate className="space-y-4">
+      <div
+        role="note"
+        className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200"
+      >
+        Temporary preview demo access: registration uses a 6-digit preview
+        access code verified by the server. This does not verify email
+        ownership and is not enabled for production.
+      </div>
+
       <FormStatusBanner variant="error" message={formError} />
+
+      {showSignInLink ? (
+        <p className="text-center text-xs text-muted-foreground">
+          <Link
+            href="/login"
+            className="font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm"
+          >
+            Go to sign in
+          </Link>
+        </p>
+      ) : null}
 
       <div className="space-y-1.5">
         <Label htmlFor="signup-full-name">Full name</Label>
@@ -175,6 +190,48 @@ export function SignupForm() {
         <FieldError
           id="signup-confirm-password-error"
           message={fieldErrors.confirmPassword}
+        />
+      </div>
+
+      <div className="space-y-1.5">
+        <Label htmlFor="signup-registration-code">
+          Registration code (6 digits)
+        </Label>
+        <Input
+          id="signup-registration-code"
+          name="registrationCode"
+          type="text"
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          maxLength={PREVIEW_REGISTRATION_CODE_LENGTH}
+          placeholder="Enter 6-digit preview code"
+          value={registrationCode}
+          onChange={(e) =>
+            setRegistrationCode(
+              e.target.value
+                .replace(/\D/g, "")
+                .slice(0, PREVIEW_REGISTRATION_CODE_LENGTH),
+            )
+          }
+          aria-invalid={Boolean(fieldErrors.registrationCode)}
+          aria-describedby={
+            fieldErrors.registrationCode
+              ? "signup-registration-code-error"
+              : "signup-registration-code-hint"
+          }
+          disabled={submitting}
+          className="h-10 bg-background/60 font-mono tracking-[0.25em]"
+          required
+        />
+        <p
+          id="signup-registration-code-hint"
+          className="text-[11px] text-muted-foreground"
+        >
+          Verified server-side before creating your account.
+        </p>
+        <FieldError
+          id="signup-registration-code-error"
+          message={fieldErrors.registrationCode}
         />
       </div>
 
