@@ -158,11 +158,6 @@ describe("preview registration code helpers", () => {
 });
 
 describe("registerWithPreviewCode", () => {
-  const publicEnv = {
-    url: "https://example.supabase.co",
-    anonKey: "public-anon-key",
-  };
-
   function makeMockClient(signInError: { message: string } | null = null) {
     const calls: Array<{ email: string; password: string }> = [];
     const client = {
@@ -176,7 +171,7 @@ describe("registerWithPreviewCode", () => {
     return { client, calls };
   }
 
-  it("posts to preview-register with public anon key only and signs in on 201", async () => {
+  it("posts to same-origin registration API and signs in on 201", async () => {
     let seenUrl = "";
     let seenHeaders: HeadersInit | undefined;
     let seenBody: Record<string, unknown> = {};
@@ -204,16 +199,17 @@ describe("registerWithPreviewCode", () => {
         confirmPassword: "Password123",
         registrationCode: "000000",
       },
-      { client, fetchImpl, publicEnv },
+      { client, fetchImpl },
     );
 
     assert.equal(res.ok, true);
     assert.equal(
       seenUrl,
-      "https://example.supabase.co/functions/v1/preview-register",
+      "/api/auth/preview-register",
     );
     const headers = seenHeaders as Record<string, string>;
-    assert.equal(headers.apikey, "public-anon-key");
+    assert.equal(headers["Content-Type"], "application/json");
+    assert.equal("apikey" in headers, false);
     assert.equal("Authorization" in headers, false);
     assert.equal(seenBody.email, "alex@university.edu");
     assert.equal(seenBody.registrationCode, "000000");
@@ -243,7 +239,7 @@ describe("registerWithPreviewCode", () => {
         confirmPassword: "Password123",
         registrationCode: "111111",
       },
-      { client: c1, fetchImpl: wrongCodeFetch, publicEnv },
+      { client: c1, fetchImpl: wrongCodeFetch },
     );
     assert.equal(wrongRes.ok, false);
     assert.ok(wrongRes.fieldErrors?.registrationCode);
@@ -269,7 +265,7 @@ describe("registerWithPreviewCode", () => {
         confirmPassword: "Password123",
         registrationCode: "000000",
       },
-      { client: c2, fetchImpl: dupFetch, publicEnv },
+      { client: c2, fetchImpl: dupFetch },
     );
     assert.equal(dupRes.ok, false);
     assert.equal(dupRes.accountExists, true);
@@ -294,7 +290,7 @@ describe("registerWithPreviewCode", () => {
         confirmPassword: "Password123",
         registrationCode: "000000",
       },
-      { client: c3, fetchImpl: okFetch, publicEnv },
+      { client: c3, fetchImpl: okFetch },
     );
     assert.equal(signInFailRes.ok, false);
     assert.equal(signInFailRes.accountCreated, true);
