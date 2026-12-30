@@ -503,12 +503,6 @@
     }
   },
   "functions": {
-    "preview-register": {
-      "enabled": true,
-      "verify_jwt": false,
-      "import_map": "./functions/preview-register/deno.json",
-      "entrypoint": "./functions/preview-register/index.ts"
-    },
     "health": {
       "enabled": true,
       "verify_jwt": false,
