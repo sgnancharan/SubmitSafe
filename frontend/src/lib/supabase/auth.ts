@@ -44,7 +44,7 @@ export async function registerWithPreviewCode(
   options: {
     client?: SupabaseClient;
     fetchImpl?: typeof fetch;
-    } = {},
+  } = {},
 ): Promise<AuthActionResult> {
   const normalizedCode = normalizePreviewRegistrationCode(
     params.registrationCode,
