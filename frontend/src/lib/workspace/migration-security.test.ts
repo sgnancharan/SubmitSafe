@@ -75,4 +75,91 @@ describe("Migration 0004 security and frontend read-only guarantees", () => {
     assert.match(requirementsPanel, /\.extractRequirements\(/);
     assert.match(requirementsPanel, /\.confirmRequirements\(/);
   });
+
+  it("enforces Stage 2 application analysis lock RPC restrictions in migration 0005", () => {
+    const sql = readRepoFile(
+      "supabase/migrations/202612300005_application_analysis_locks.sql",
+    );
+
+    assert.match(
+      sql,
+      /ALTER TABLE public\.application_analysis_locks ENABLE ROW LEVEL SECURITY;/i,
+    );
+    assert.match(
+      sql,
+      /REVOKE ALL ON public\.application_analysis_locks FROM PUBLIC,\s*anon,\s*authenticated;/i,
+    );
+    assert.match(
+      sql,
+      /SECURITY DEFINER[\s\S]*SET search_path = ''/i,
+    );
+    assert.match(
+      sql,
+      /REVOKE ALL ON FUNCTION public\.acquire_application_analysis_lock[\s\S]*FROM PUBLIC,\s*anon,\s*authenticated;/i,
+    );
+    assert.match(
+      sql,
+      /GRANT EXECUTE ON FUNCTION public\.acquire_application_analysis_lock[\s\S]*TO service_role;/i,
+    );
+    assert.match(
+      sql,
+      /REVOKE ALL ON FUNCTION public\.release_application_analysis_lock[\s\S]*FROM PUBLIC,\s*anon,\s*authenticated;/i,
+    );
+    assert.match(
+      sql,
+      /GRANT EXECUTE ON FUNCTION public\.release_application_analysis_lock[\s\S]*TO service_role;/i,
+    );
+  });
+
+  it("defines additive document processing lease column in 0006 and idempotent starter seed.sql", () => {
+    const sql0006 = readRepoFile(
+      "supabase/migrations/202612300006_document_processing_lease.sql",
+    );
+    assert.match(
+      sql0006,
+      /ALTER TABLE public\.documents\s+ADD COLUMN processing_started_at timestamptz;/i,
+    );
+
+    const seedSql = readRepoFile("supabase/seed.sql");
+    assert.match(seedSql, /INSERT INTO public\.application_types/i);
+    assert.match(seedSql, /ON CONFLICT \(slug\) DO NOTHING;/i);
+    assert.match(seedSql, /INSERT INTO public\.requirement_templates/i);
+    assert.match(
+      seedSql,
+      /ON CONFLICT \(application_type_id, code\) DO NOTHING;/i,
+    );
+  });
+
+  it("restricts all Stage 3 lock fencing RPCs strictly to service_role in migration 0007", () => {
+    const sql0007 = readRepoFile(
+      "supabase/migrations/202612300007_lock_fencing.sql",
+    );
+
+    for (const fnName of [
+      "acquire_application_analysis_lock",
+      "renew_application_analysis_lock",
+      "persist_fenced_verification_run",
+      "claim_document_extraction_lock",
+      "renew_document_extraction_lock",
+      "complete_document_extraction_fenced",
+      "fail_document_extraction_fenced",
+    ]) {
+      assert.match(
+        sql0007,
+        new RegExp(
+          `REVOKE ALL ON FUNCTION public\\.${fnName}[\\s\\S]*?FROM PUBLIC,\\s*anon,\\s*authenticated;`,
+          "i",
+        ),
+      );
+      assert.match(
+        sql0007,
+        new RegExp(
+          `GRANT EXECUTE ON FUNCTION public\\.${fnName}[\\s\\S]*?TO service_role;`,
+          "i",
+        ),
+      );
+    }
+
+    assert.match(sql0007, /FOR UPDATE/i);
+  });
 });
