@@ -23,6 +23,13 @@ export interface ApplicationSummary {
   created_at: string;
   updated_at: string;
   application_type_name: string | null;
+  /** Real backend-derived counts (omitted/null when unavailable — never fabricated). */
+  document_count?: number | null;
+  confirmed_requirement_count?: number | null;
+  starter_template_count?: number | null;
+  latest_readiness_score?: number | null;
+  latest_overall_readiness?: OverallReadiness | null;
+  open_issue_count?: number | null;
 }
 
 export interface SystemRequirementSummary {
@@ -79,6 +86,8 @@ export interface VerificationRunSummary {
 export interface DashboardBootstrapData {
   applications: ApplicationSummary[];
   applicationTypes: ApplicationTypeSummary[];
+  starterTemplates: SystemRequirementSummary[];
+  migration0004Pending: boolean;
   loadError: string | null;
 }
 
@@ -101,6 +110,7 @@ export async function loadDashboardData(
   const [
     { data: typesData, error: typesErr },
     { data: appsData, error: appsErr },
+    { data: templatesData },
   ] = await Promise.all([
     supabase
       .from("application_types")
@@ -112,12 +122,24 @@ export async function loadDashboardData(
       .select("id, application_type_id, title, status, created_at, updated_at")
       .eq("user_id", userId)
       .order("updated_at", { ascending: false }),
+    // Select strictly baseline columns (do NOT query migration 0008 columns until confirmed deployed).
+    supabase
+      .from("requirement_templates")
+      .select(
+        "id, application_type_id, code, title, description, required_document_type, validation_rules, source_reference, source_verified_at",
+      )
+      .eq("is_active", true)
+      .order("title", { ascending: true }),
   ]);
+
+  const starterTemplates = (templatesData ?? []) as SystemRequirementSummary[];
 
   if (typesErr || appsErr) {
     return {
       applications: [],
       applicationTypes: (typesData ?? []) as ApplicationTypeSummary[],
+      starterTemplates,
+      migration0004Pending: false,
       loadError:
         "Unable to load your applications from Supabase right now. Refresh or try again shortly.",
     };
@@ -125,22 +147,187 @@ export async function loadDashboardData(
 
   const types = (typesData ?? []) as ApplicationTypeSummary[];
   const typeNameById = new Map(types.map((t) => [t.id, t.name]));
+  const templateCountByType = new Map<string, number>();
+  for (const tpl of starterTemplates) {
+    templateCountByType.set(
+      tpl.application_type_id,
+      (templateCountByType.get(tpl.application_type_id) ?? 0) + 1,
+    );
+  }
 
-  const applications = ((appsData ?? []) as Array<{
+  const rawApps = (appsData ?? []) as Array<{
     id: string;
     application_type_id: string;
     title: string;
     status: string;
     created_at: string;
     updated_at: string;
-  }>).map((app) => ({
-    ...app,
-    application_type_name: typeNameById.get(app.application_type_id) ?? null,
-  }));
+  }>;
+
+  const appIds = rawApps.map((a) => a.id);
+  const docCountByApp = new Map<string, number>();
+  const confirmedCountByApp = new Map<string, number>();
+  const activeRunByApp = new Map<
+    string,
+    {
+      id: string;
+      readiness_score: number | null;
+      overall_readiness: OverallReadiness;
+    }
+  >();
+  const openIssuesByRun = new Map<string, number>();
+  let migration0004Pending = false;
+
+  if (appIds.length > 0) {
+    const [{ data: docsRows }, reqsResult, runsResult] = await Promise.all([
+      supabase
+        .from("documents")
+        .select("application_id")
+        .eq("user_id", userId)
+        .in("application_id", appIds),
+      supabase
+        .from("application_requirements")
+        .select("application_id, status")
+        .eq("user_id", userId)
+        .in("application_id", appIds)
+        .eq("status", "confirmed"),
+      supabase
+        .from("verification_runs")
+        .select(
+          "id, application_id, status, overall_readiness, readiness_score, is_stale, created_at",
+        )
+        .eq("user_id", userId)
+        .in("application_id", appIds)
+        .order("created_at", { ascending: false }),
+    ]);
+
+    for (const row of (docsRows ?? []) as Array<{ application_id: string }>) {
+      docCountByApp.set(
+        row.application_id,
+        (docCountByApp.get(row.application_id) ?? 0) + 1,
+      );
+    }
+
+    if (reqsResult.error) {
+      if (isMigration0004MissingError(reqsResult.error)) {
+        migration0004Pending = true;
+      }
+    } else {
+      for (
+        const row of (reqsResult.data ?? []) as Array<{
+          application_id: string;
+        }>
+      ) {
+        confirmedCountByApp.set(
+          row.application_id,
+          (confirmedCountByApp.get(row.application_id) ?? 0) + 1,
+        );
+      }
+    }
+
+    let runRows: Array<{
+      id: string;
+      application_id: string;
+      status: string;
+      overall_readiness: OverallReadiness;
+      readiness_score: number | null;
+      is_stale: boolean;
+    }> = [];
+
+    if (runsResult.error) {
+      if (isMigration0004MissingError(runsResult.error)) {
+        migration0004Pending = true;
+        const { data: baseRuns } = await supabase
+          .from("verification_runs")
+          .select("id, application_id, status, overall_readiness, created_at")
+          .eq("user_id", userId)
+          .in("application_id", appIds)
+          .order("created_at", { ascending: false });
+
+        runRows = (
+          (baseRuns ?? []) as Array<{
+            id: string;
+            application_id: string;
+            status: string;
+            overall_readiness: OverallReadiness;
+          }>
+        ).map((r) => ({
+          ...r,
+          readiness_score: null,
+          is_stale: false,
+        }));
+      }
+    } else {
+      runRows = (runsResult.data ?? []) as typeof runRows;
+    }
+
+    for (const run of runRows) {
+      if (
+        !run.is_stale &&
+        run.status === "completed" &&
+        !activeRunByApp.has(run.application_id)
+      ) {
+        activeRunByApp.set(run.application_id, {
+          id: run.id,
+          readiness_score: run.readiness_score,
+          overall_readiness: run.overall_readiness,
+        });
+      }
+    }
+
+    const activeRunIds = [...activeRunByApp.values()].map((r) => r.id);
+    if (activeRunIds.length > 0) {
+      const { data: findingsRows } = await supabase
+        .from("verification_findings")
+        .select("verification_run_id, severity, user_review_status")
+        .in("verification_run_id", activeRunIds);
+
+      for (
+        const f of (findingsRows ?? []) as Array<{
+          verification_run_id: string;
+          severity: string;
+          user_review_status: string;
+        }>
+      ) {
+        const isOpen =
+          f.user_review_status !== "resolved" &&
+          f.user_review_status !== "dismissed" &&
+          (f.severity === "critical" ||
+            f.severity === "error" ||
+            f.severity === "warning");
+        if (isOpen) {
+          openIssuesByRun.set(
+            f.verification_run_id,
+            (openIssuesByRun.get(f.verification_run_id) ?? 0) + 1,
+          );
+        }
+      }
+    }
+  }
+
+  const applications: ApplicationSummary[] = rawApps.map((app) => {
+    const activeRun = activeRunByApp.get(app.id) ?? null;
+    return {
+      ...app,
+      application_type_name: typeNameById.get(app.application_type_id) ?? null,
+      document_count: docCountByApp.get(app.id) ?? 0,
+      confirmed_requirement_count: migration0004Pending
+        ? null
+        : (confirmedCountByApp.get(app.id) ?? 0),
+      starter_template_count: templateCountByType.get(app.application_type_id) ?? 0,
+      latest_readiness_score: activeRun?.readiness_score ?? null,
+      latest_overall_readiness: activeRun?.overall_readiness ?? null,
+      open_issue_count: activeRun
+        ? (openIssuesByRun.get(activeRun.id) ?? 0)
+        : null,
+    };
+  });
 
   return {
     applications,
     applicationTypes: types,
+    starterTemplates,
+    migration0004Pending,
     loadError: null,
   };
 }
