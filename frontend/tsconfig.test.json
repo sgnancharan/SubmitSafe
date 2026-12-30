@@ -22,6 +22,24 @@
     "src/lib/workspace/document-helpers.test.ts",
     "src/lib/workspace/findings-helpers.ts",
     "src/lib/workspace/findings-helpers.test.ts",
-    "src/lib/workspace/migration-security.test.ts"
+    "src/lib/workspace/migration-security.test.ts",
+    "src/lib/workspace/dashboard-helpers.ts",
+    "src/lib/workspace/dashboard-helpers.test.ts",
+    "src/lib/workspace/dashboard-overview.ts",
+    "src/lib/workspace/dashboard-overview.test.ts",
+    "src/lib/workspace/readiness-helpers.ts",
+    "src/lib/workspace/readiness-helpers.test.ts",
+    "src/lib/workspace/checklist-adapter.ts",
+    "src/lib/workspace/checklist-adapter.test.ts",
+    "src/lib/workspace/journey-state.ts",
+    "src/lib/workspace/journey-state.test.ts",
+    "src/lib/workspace/contextual-assistant.ts",
+    "src/lib/workspace/contextual-assistant.test.ts",
+    "src/lib/workspace/resume-action.ts",
+    "src/lib/workspace/resume-action.test.ts",
+    "src/lib/workspace/operation-feedback.ts",
+    "src/lib/workspace/operation-feedback.test.ts",
+    "src/lib/workspace/security-guards.ts",
+    "src/lib/workspace/security-guards.test.ts"
   ]
 }

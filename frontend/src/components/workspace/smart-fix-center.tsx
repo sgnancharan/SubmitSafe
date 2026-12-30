@@ -45,6 +45,11 @@ import type {
   VerificationRunSummary,
   WorkspaceDocumentSummary,
 } from "@/lib/workspace/server-queries";
+import {
+  canPreviewDocument,
+  isDocumentDeleting,
+  validateDocumentPreviewUrl,
+} from "@/lib/workspace/security-guards";
 import { uploadDocumentDirectToStorage } from "@/lib/workspace/storage-upload";
 
 interface SmartFixCenterProps {
@@ -251,6 +256,18 @@ export function SmartFixCenter({
   }
 
   async function handlePreviewDoc(doc: WorkspaceDocumentSummary) {
+    const access = canPreviewDocument(doc);
+    if (!access.allowed) {
+      setPreviewState({
+        title: doc.original_filename,
+        filename: doc.document_type.replace(/_/g, " "),
+        url: null,
+        mimeType: doc.mime_type,
+        loading: false,
+        error: access.reason,
+      });
+      return;
+    }
     setPreviewState({
       title: doc.original_filename,
       filename: doc.document_type.replace(/_/g, " "),
@@ -280,8 +297,20 @@ export function SmartFixCenter({
         return;
       }
 
+      const checked = validateDocumentPreviewUrl(data.signedUrl, {
+        trustedOrigin: process.env.NEXT_PUBLIC_SUPABASE_URL ?? null,
+        requireTrustedOrigin: Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL),
+      });
+
+      if (!checked.valid) {
+        setPreviewState((prev) =>
+          prev ? { ...prev, loading: false, error: checked.reason } : null,
+        );
+        return;
+      }
+
       setPreviewState((prev) =>
-        prev ? { ...prev, loading: false, url: data.signedUrl } : null,
+        prev ? { ...prev, loading: false, url: checked.url } : null,
       );
     } catch {
       setPreviewState((prev) =>
@@ -587,12 +616,15 @@ export function SmartFixCenter({
                                   {refDoc ? (
                                     <button
                                       type="button"
+                                      disabled={isDocumentDeleting(refDoc)}
                                       onClick={() =>
                                         void handlePreviewDoc(refDoc)
                                       }
-                                      className="text-[11px] font-semibold text-electric hover:underline"
+                                      className="text-[11px] font-semibold text-electric hover:underline disabled:cursor-not-allowed disabled:opacity-50"
                                     >
-                                      View
+                                      {isDocumentDeleting(refDoc)
+                                        ? "Removing…"
+                                        : "View"}
                                     </button>
                                   ) : null}
                                 </div>
@@ -610,12 +642,15 @@ export function SmartFixCenter({
                                   {misDoc ? (
                                     <button
                                       type="button"
+                                      disabled={isDocumentDeleting(misDoc)}
                                       onClick={() =>
                                         void handlePreviewDoc(misDoc)
                                       }
-                                      className="text-[11px] font-semibold text-electric hover:underline"
+                                      className="text-[11px] font-semibold text-electric hover:underline disabled:cursor-not-allowed disabled:opacity-50"
                                     >
-                                      View
+                                      {isDocumentDeleting(misDoc)
+                                        ? "Removing…"
+                                        : "View"}
                                     </button>
                                   ) : null}
                                 </div>
@@ -664,7 +699,7 @@ export function SmartFixCenter({
                           {finding.document_id ? (
                             <button
                               type="button"
-                              disabled={isBusy}
+                              disabled={isBusy || isDocumentDeleting(affectedDoc)}
                               onClick={() => {
                                 setTargetDocId(finding.document_id);
                                 setTargetDocLabel(
@@ -672,7 +707,7 @@ export function SmartFixCenter({
                                 );
                                 replaceInputRef.current?.click();
                               }}
-                              className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-electric px-3 text-xs font-semibold text-white ss-transition hover:bg-electric-hover disabled:opacity-50 sm:w-auto"
+                              className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-electric px-3 text-xs font-semibold text-white ss-transition hover:bg-electric-hover disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
                             >
                               {replacingDocId === finding.document_id ? (
                                 <Loader2

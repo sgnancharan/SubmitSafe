@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import * as React from "react";
 import { cn } from "cn";
+import { validateDocumentPreviewUrl } from "@/lib/workspace/security-guards";
 
 interface DocumentViewerDialogProps {
   open: boolean;
@@ -68,6 +69,17 @@ export function DocumentViewerDialog({
     }
   }
 
+  const validation = url
+    ? validateDocumentPreviewUrl(url, {
+        trustedOrigin: process.env.NEXT_PUBLIC_SUPABASE_URL ?? null,
+        requireTrustedOrigin: false,
+      })
+    : null;
+  const safeUrl = validation && validation.valid ? validation.url : null;
+  const effectiveError =
+    error ??
+    (validation && !validation.valid ? validation.reason : null);
+
   if (!open) return null;
 
   function stepZoom(dir: -1 | 1) {
@@ -106,7 +118,7 @@ export function DocumentViewerDialog({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
-            {isImage && url && !loading && !error ? (
+            {isImage && safeUrl && !loading && !effectiveError ? (
               <div
                 className="flex items-center gap-0.5 rounded-lg border border-rule bg-porcelain p-0.5"
                 role="group"
@@ -158,9 +170,9 @@ export function DocumentViewerDialog({
               </div>
             ) : null}
 
-            {url && !loading && !error ? (
+            {safeUrl && !loading && !effectiveError ? (
               <a
-                href={url}
+                href={safeUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex h-8 items-center gap-1 rounded-lg border border-rule-strong bg-card px-2.5 text-xs font-semibold text-ink ss-transition hover:border-ink"
@@ -191,10 +203,10 @@ export function DocumentViewerDialog({
               />
               <p>Generating short-lived signed preview URL…</p>
             </div>
-          ) : error ? (
+          ) : effectiveError ? (
             <div className="mx-auto flex max-w-md flex-col items-center justify-center gap-3 rounded-xl border border-error-border bg-error-bg p-6 text-center text-xs">
               <p className="font-semibold text-error">Preview unavailable or expired</p>
-              <p className="text-ink-muted">{error}</p>
+              <p className="text-ink-muted">{effectiveError}</p>
               {onRetry ? (
                 <button
                   type="button"
@@ -206,11 +218,11 @@ export function DocumentViewerDialog({
                 </button>
               ) : null}
             </div>
-          ) : url && isImage ? (
+          ) : safeUrl && isImage ? (
             <div className={cn("flex min-h-full items-center justify-center", !fitMode && "items-start")}>
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
-                src={url}
+                src={safeUrl}
                 alt={title}
                 style={fitMode ? undefined : { width: `${Math.round(zoom * 100)}%`, maxWidth: "none" }}
                 className={cn(
@@ -219,9 +231,9 @@ export function DocumentViewerDialog({
                 )}
               />
             </div>
-          ) : url && isPdf ? (
+          ) : safeUrl && isPdf ? (
             <iframe
-              src={url}
+              src={safeUrl}
               title={`PDF preview for ${title}`}
               className="h-[65dvh] w-full rounded-lg border border-rule bg-card"
             />
@@ -235,7 +247,7 @@ export function DocumentViewerDialog({
         {/* Footer note */}
         <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-rule bg-card px-4 py-2 text-[11px] text-ink-subtle sm:px-5">
           <span>Short-lived authenticated preview · Private storage paths hidden</span>
-          {onRetry && url && !loading && !error ? (
+          {onRetry && safeUrl && !loading && !effectiveError ? (
             <button
               type="button"
               onClick={onRetry}

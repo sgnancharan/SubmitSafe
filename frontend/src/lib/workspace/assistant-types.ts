@@ -1,3 +1,5 @@
+import { isSafeExternalHttpsUrl } from "./security-guards";
+
 /**
  * Frontend-only assistant types aligned to `origin/backend-dev` commit `7169dc5`
  * (`contracts/types.ts` & `contracts/openapi.yaml`).
@@ -88,16 +90,8 @@ export function filterSafeCitedUrls(urls: readonly string[]): string[] {
       continue;
     }
     const trimmed = raw.trim();
-    if (!trimmed) {
-      continue;
-    }
-    try {
-      const parsed = new URL(trimmed);
-      if (parsed.protocol === "https:") {
-        unique.add(trimmed);
-      }
-    } catch {
-      // Skip malformed URLs without throwing.
+    if (isSafeExternalHttpsUrl(trimmed)) {
+      unique.add(trimmed);
     }
   }
   return [...unique];

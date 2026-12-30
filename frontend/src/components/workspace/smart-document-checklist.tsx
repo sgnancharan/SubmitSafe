@@ -44,6 +44,11 @@ import {
   formatOperationErrorFeedback,
   type OperationFeedbackItem,
 } from "@/lib/workspace/operation-feedback";
+import {
+  canPreviewDocument,
+  isDocumentDeleting,
+  validateDocumentPreviewUrl,
+} from "@/lib/workspace/security-guards";
 import { uploadDocumentDirectToStorage } from "@/lib/workspace/storage-upload";
 
 type ChecklistFilter = "all" | "missing" | "needs_action" | "ready";
@@ -266,6 +271,19 @@ export function SmartDocumentChecklist({
   async function handlePreviewDocument(item: ChecklistItemViewModel) {
     const doc = item.matchedDocument;
     if (!doc) return;
+    const access = canPreviewDocument(doc);
+    if (!access.allowed) {
+      setPreviewState({
+        item,
+        title: item.title,
+        filename: doc.original_filename,
+        url: null,
+        mimeType: doc.mime_type,
+        loading: false,
+        error: access.reason,
+      });
+      return;
+    }
     setPreviewState({
       item,
       title: item.title,
@@ -296,8 +314,20 @@ export function SmartDocumentChecklist({
         return;
       }
 
+      const checked = validateDocumentPreviewUrl(data.signedUrl, {
+        trustedOrigin: process.env.NEXT_PUBLIC_SUPABASE_URL ?? null,
+        requireTrustedOrigin: Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL),
+      });
+
+      if (!checked.valid) {
+        setPreviewState((prev) =>
+          prev ? { ...prev, loading: false, error: checked.reason } : null,
+        );
+        return;
+      }
+
       setPreviewState((prev) =>
-        prev ? { ...prev, loading: false, url: data.signedUrl } : null,
+        prev ? { ...prev, loading: false, url: checked.url } : null,
       );
     } catch {
       setPreviewState((prev) =>
@@ -472,10 +502,11 @@ export function SmartDocumentChecklist({
               doc ? (
                 <button
                   type="button"
+                  disabled={isDocumentDeleting(doc)}
                   onClick={() => void handlePreviewDocument(item)}
-                  className="inline-flex h-8 items-center rounded-md px-2.5 text-[12.5px] font-semibold text-electric ss-transition hover:bg-electric-wash"
+                  className="inline-flex h-8 items-center rounded-md px-2.5 text-[12.5px] font-semibold text-electric ss-transition hover:bg-electric-wash disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  View
+                  {isDocumentDeleting(doc) ? "Removing…" : "View"}
                 </button>
               ) : (
                 <button
@@ -607,6 +638,7 @@ export function SmartDocumentChecklist({
                 {doc ? (
                   <button
                     type="button"
+                    disabled={isDocumentDeleting(doc)}
                     onClick={() => {
                       setTargetAction({
                         mode: "replace",
@@ -615,10 +647,10 @@ export function SmartDocumentChecklist({
                       });
                       fileInputRef.current?.click();
                     }}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-ink hover:text-electric"
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-ink hover:text-electric disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <RefreshCw className="size-3.5" aria-hidden="true" />
-                    Replace file
+                    {isDocumentDeleting(doc) ? "Removing…" : "Replace file"}
                   </button>
                 ) : (
                   <button
