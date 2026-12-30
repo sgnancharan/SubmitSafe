@@ -34,6 +34,7 @@ export interface SystemRequirementSummary {
   required_document_type: string;
   validation_rules: Record<string, unknown>;
   source_reference: string | null;
+  source_verified_at: string | null;
 }
 
 export interface WorkspaceDocumentSummary {
@@ -187,7 +188,7 @@ export async function loadApplicationWorkspaceData(
     supabase
       .from("requirement_templates")
       .select(
-        "id, application_type_id, code, title, description, required_document_type, validation_rules, source_reference",
+        "id, application_type_id, code, title, description, required_document_type, validation_rules, source_reference, source_verified_at",
       )
       .eq("application_type_id", typedApp.application_type_id)
       .eq("is_active", true)

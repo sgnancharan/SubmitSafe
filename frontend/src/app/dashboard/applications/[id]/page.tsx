@@ -51,7 +51,19 @@ async function WorkspaceContent({
     );
   }
 
-  return <ApplicationWorkspace data={data} />;
+  const metadataName =
+    typeof user.user_metadata?.full_name === "string"
+      ? user.user_metadata.full_name.trim()
+      : "";
+  const userLabel = metadataName || user.email || "Applicant";
+
+  return (
+    <ApplicationWorkspace
+      data={data}
+      userLabel={userLabel}
+      userEmail={user.email ?? null}
+    />
+  );
 }
 
 export default function ApplicationWorkspacePage({

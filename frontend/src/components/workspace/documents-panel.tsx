@@ -229,7 +229,8 @@ export function DocumentsPanel({
           </CardTitle>
           <CardDescription className="text-xs">
             PDF, JPEG, PNG, or WebP. Files upload directly to your private
-            bucket (`application-documents`, 50 MiB bucket max; **15 MiB max**
+            bucket (<code className="font-mono text-[11px]">application-documents</code>,
+            50 MiB bucket max; <strong className="font-semibold text-foreground">15 MiB max</strong>{" "}
             for AI extraction).
           </CardDescription>
         </CardHeader>

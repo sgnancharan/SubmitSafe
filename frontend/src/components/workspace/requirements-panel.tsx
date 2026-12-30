@@ -200,8 +200,9 @@ export function RequirementsPanel({
           </div>
           <CardDescription className="text-xs">
             Paste official application instructions or choose an uploaded
-            guideline PDF. Extracted items always start as **Proposed** for your
-            review.
+            guideline PDF. Extracted items always start as{" "}
+            <strong className="font-semibold text-foreground">Proposed</strong>{" "}
+            for your review.
           </CardDescription>
         </CardHeader>
         <CardContent>

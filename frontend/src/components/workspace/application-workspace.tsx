@@ -1,35 +1,63 @@
 "use client";
 
-import { ArrowLeft, AlertTriangle, ShieldCheck } from "lucide-react";
-import Link from "next/link";
+import { AlertTriangle, ShieldCheck } from "lucide-react";
 import { useRouter } from "next/navigation";
 import * as React from "react";
-import { SignOutButton } from "@/components/dashboard/sign-out-button";
+import { cn } from "cn";
+import { StatusPill } from "@/components/design-system";
+import { AiAssistantPanel } from "@/components/workspace/ai-assistant-panel";
 import { AnalysisPanel } from "@/components/workspace/analysis-panel";
 import { DocumentsPanel } from "@/components/workspace/documents-panel";
 import { RequirementsPanel } from "@/components/workspace/requirements-panel";
+import { SmartDocumentChecklist } from "@/components/workspace/smart-document-checklist";
 import { SmartFixCenter } from "@/components/workspace/smart-fix-center";
-import { ApplicationStatusBadge } from "@/components/workspace/status-badge";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import {
+  type ShellNavKey,
+  WorkspaceShell,
+} from "@/components/workspace/workspace-shell";
+import { buildChecklistViewModel } from "@/lib/workspace/checklist-adapter";
 import type { WorkspaceBootstrapData } from "@/lib/workspace/server-queries";
 
-type WorkspaceTab = "documents" | "requirements" | "analysis" | "fixes";
+type WorkspaceTab =
+  | "checklist"
+  | "documents"
+  | "requirements"
+  | "analysis"
+  | "fixes"
+  | "settings";
 
 export function ApplicationWorkspace({
   data,
+  userLabel = "Applicant",
+  userEmail = null,
 }: {
   data: WorkspaceBootstrapData;
+  userLabel?: string;
+  userEmail?: string | null;
 }) {
   const router = useRouter();
-  const [activeTab, setActiveTab] = React.useState<WorkspaceTab>("documents");
+  const [activeTab, setActiveTab] = React.useState<WorkspaceTab>("checklist");
+  const [assistantOpen, setAssistantOpen] = React.useState(true);
+  const [mobileAssistantOpen, setMobileAssistantOpen] = React.useState(false);
 
-  const confirmedCount =
-    data.applicationRequirements.filter((r) => r.status === "confirmed")
-      .length + data.systemTemplates.length;
-  const proposedCount = data.applicationRequirements.filter(
-    (r) => r.status === "proposed",
-  ).length;
+  const checklistSummary = React.useMemo(
+    () =>
+      buildChecklistViewModel({
+        systemTemplates: data.systemTemplates,
+        applicationRequirements: data.applicationRequirements,
+        documents: data.documents,
+        verificationRuns: data.verificationRuns,
+        latestFindings: data.latestFindings,
+      }),
+    [
+      data.systemTemplates,
+      data.applicationRequirements,
+      data.documents,
+      data.verificationRuns,
+      data.latestFindings,
+    ],
+  );
+
   const activeRun =
     data.verificationRuns.find((r) => !r.is_stale) ??
     data.verificationRuns[0] ??
@@ -39,159 +67,233 @@ export function ApplicationWorkspace({
     router.refresh();
   }
 
+  function handleSidebarNav(key: ShellNavKey) {
+    if (key === "documents") {
+      setActiveTab("documents");
+    } else if (key === "settings") {
+      setActiveTab("settings");
+    } else {
+      setActiveTab("checklist");
+    }
+  }
+
+  const sidebarActive: ShellNavKey =
+    activeTab === "documents"
+      ? "documents"
+      : activeTab === "settings"
+        ? "settings"
+        : "applications";
+
   const tabs: Array<{ id: WorkspaceTab; label: string; count?: number }> = [
+    {
+      id: "checklist",
+      label: "Checklist",
+      count: checklistSummary.totalConfirmed,
+    },
     { id: "documents", label: "Documents", count: data.documents.length },
     {
       id: "requirements",
       label: "Requirements",
-      count: confirmedCount + proposedCount,
+      count:
+        checklistSummary.totalConfirmed + checklistSummary.proposedItems.length,
     },
-    { id: "analysis", label: "Readiness Analysis" },
-    { id: "fixes", label: "Smart Fix Center", count: data.latestFindings.length },
+    { id: "analysis", label: "Readiness" },
+    {
+      id: "fixes",
+      label: "Smart Fix",
+      count: data.latestFindings.length,
+    },
   ];
 
+  const assistantElement = (
+    <AiAssistantPanel
+      applicationTitle={data.application.title}
+      missingCount={checklistSummary.missingConfirmed}
+      needsActionCount={checklistSummary.needsActionConfirmed}
+      variant={mobileAssistantOpen ? "sheet" : "rail"}
+      onCollapse={() => setAssistantOpen(false)}
+      onCloseSheet={() => setMobileAssistantOpen(false)}
+    />
+  );
+
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-6 px-6 py-8">
-      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-border/80 pb-5">
-        <div className="flex items-center gap-3">
-          <Button
-            nativeButton={false}
-            render={<Link href="/dashboard" />}
-            variant="outline"
-            size="sm"
-            className="gap-1.5"
+    <WorkspaceShell
+      activeNav={sidebarActive}
+      onSelectNav={handleSidebarNav}
+      userLabel={userLabel}
+      userEmail={userEmail}
+      assistantPanel={assistantElement}
+      assistantOpen={assistantOpen}
+      onToggleAssistant={setAssistantOpen}
+      mobileAssistantOpen={mobileAssistantOpen}
+      onToggleMobileAssistant={setMobileAssistantOpen}
+    >
+      <div className="space-y-6">
+        {data.migration0004Pending ? (
+          <div
+            role="status"
+            className="flex items-start gap-3 rounded-xl border border-warning-border bg-warning-bg px-4 py-3 text-sm text-ink"
           >
-            <ArrowLeft className="size-3.5" aria-hidden="true" />
-            Dashboard
-          </Button>
-          <div className="flex items-center gap-2">
-            <span className="flex size-8 items-center justify-center rounded-lg border border-primary/30 bg-primary/15 text-primary">
-              <ShieldCheck className="size-4" aria-hidden="true" />
-            </span>
-            <span className="text-sm font-semibold tracking-tight">
-              SUBMITSAFE
-            </span>
+            <AlertTriangle
+              className="mt-0.5 size-4 shrink-0 text-warning"
+              aria-hidden="true"
+            />
+            <div className="space-y-1">
+              <p className="font-semibold text-warning">
+                Database migration 202612290004 is pending remote application
+              </p>
+              <p className="text-xs leading-relaxed text-ink-muted">
+                Direct private document uploads work now, while proposed
+                requirement persistence and persisted readiness score breakdowns
+                require applying{" "}
+                <code className="font-mono text-[11px] text-ink">
+                  202612290004_application_requirements_and_scores.sql
+                </code>{" "}
+                and deploying the Edge Functions.
+              </p>
+            </div>
           </div>
-        </div>
+        ) : null}
 
-        <SignOutButton />
-      </header>
-
-      <section className="flex flex-wrap items-start justify-between gap-4">
-        <div className="space-y-1.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-2xl font-semibold tracking-tight">
-              {data.application.title}
-            </h1>
-            <ApplicationStatusBadge status={data.application.status} />
-          </div>
-          <p className="text-xs text-muted-foreground">
-            {data.application.application_type_name ?? "Application"} ·{" "}
-            {data.documents.length} document(s) · {confirmedCount} confirmed
-            requirement(s)
-            {activeRun?.readiness_score !== null &&
-            activeRun?.readiness_score !== undefined
-              ? ` · Latest score ${activeRun.readiness_score}/100`
-              : ""}
-          </p>
-        </div>
-      </section>
-
-      {data.migration0004Pending ? (
-        <div
-          role="status"
-          className="flex items-start gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-sm text-amber-200"
-        >
-          <AlertTriangle
-            className="mt-0.5 size-4 shrink-0"
-            aria-hidden="true"
-          />
-          <div className="space-y-1">
-            <p className="font-medium">
-              Database migration <code>202612290004</code> is pending remote
-              application
-            </p>
-            <p className="text-xs text-amber-200/85">
-              Direct private document uploads work now, while proposed
-              requirement persistence and persisted readiness score breakdowns
-              require applying{" "}
-              <code>202612290004_application_requirements_and_scores.sql</code>{" "}
-              and deploying the Milestone 2 Edge Functions.
-            </p>
-          </div>
-        </div>
-      ) : null}
-
-      <nav
-        aria-label="Workspace sections"
-        className="flex flex-wrap gap-2 border-b border-border/80 pb-3"
-      >
-        {tabs.map((tab) => {
-          const isActive = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setActiveTab(tab.id)}
-              aria-current={isActive ? "page" : undefined}
-              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-                isActive
-                  ? "bg-primary text-primary-foreground"
-                  : "bg-secondary/60 text-muted-foreground hover:bg-secondary hover:text-foreground"
-              }`}
-            >
-              <span>{tab.label}</span>
-              {tab.count !== undefined ? (
-                <Badge
-                  variant={isActive ? "secondary" : "outline"}
-                  className="h-5 px-1.5 text-[11px]"
+        {/* Workspace View Switcher */}
+        {activeTab !== "settings" ? (
+          <nav
+            aria-label="Application workspace views"
+            className="flex flex-wrap gap-1.5 border-b border-rule pb-3"
+          >
+            {tabs.map((tab) => {
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  aria-current={isActive ? "page" : undefined}
+                  className={cn(
+                    "inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-[13px] font-semibold ss-transition",
+                    isActive
+                      ? "bg-ink text-porcelain"
+                      : "text-ink-muted hover:bg-porcelain-recessed hover:text-ink",
+                  )}
                 >
-                  {tab.count}
-                </Badge>
-              ) : null}
-            </button>
-          );
-        })}
-      </nav>
+                  <span>{tab.label}</span>
+                  {tab.count !== undefined ? (
+                    <span
+                      className={cn(
+                        "rounded-[4px] px-1.5 py-0.5 font-mono text-[10px] tabular-nums",
+                        isActive
+                          ? "bg-white/15 text-porcelain"
+                          : "bg-porcelain-recessed text-ink-muted",
+                      )}
+                    >
+                      {tab.count}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </nav>
+        ) : null}
 
-      {activeTab === "documents" ? (
-        <DocumentsPanel
-          applicationId={data.application.id}
-          documents={data.documents}
-          onRefresh={refreshWorkspace}
-          onApplicationStatusChanged={refreshWorkspace}
-        />
-      ) : null}
+        {activeTab === "checklist" ? (
+          <SmartDocumentChecklist
+            applicationId={data.application.id}
+            applicationTitle={data.application.title}
+            applicationTypeName={data.application.application_type_name}
+            applicationStatus={data.application.status}
+            summary={checklistSummary}
+            latestScore={activeRun?.readiness_score ?? null}
+            onRefresh={refreshWorkspace}
+            onNavigateTab={(t) => setActiveTab(t)}
+            onOpenMobileAssistant={() => setMobileAssistantOpen(true)}
+          />
+        ) : null}
 
-      {activeTab === "requirements" ? (
-        <RequirementsPanel
-          applicationId={data.application.id}
-          systemTemplates={data.systemTemplates}
-          applicationRequirements={data.applicationRequirements}
-          documents={data.documents}
-          migration0004Pending={data.migration0004Pending}
-          onRefresh={refreshWorkspace}
-        />
-      ) : null}
+        {activeTab === "documents" ? (
+          <DocumentsPanel
+            applicationId={data.application.id}
+            documents={data.documents}
+            onRefresh={refreshWorkspace}
+            onApplicationStatusChanged={refreshWorkspace}
+          />
+        ) : null}
 
-      {activeTab === "analysis" ? (
-        <AnalysisPanel
-          applicationId={data.application.id}
-          runs={data.verificationRuns}
-          findings={data.latestFindings}
-          hasConfirmedRequirements={confirmedCount > 0}
-          onAnalysisComplete={refreshWorkspace}
-        />
-      ) : null}
+        {activeTab === "requirements" ? (
+          <RequirementsPanel
+            applicationId={data.application.id}
+            systemTemplates={data.systemTemplates}
+            applicationRequirements={data.applicationRequirements}
+            documents={data.documents}
+            migration0004Pending={data.migration0004Pending}
+            onRefresh={refreshWorkspace}
+          />
+        ) : null}
 
-      {activeTab === "fixes" ? (
-        <SmartFixCenter
-          applicationId={data.application.id}
-          findings={data.latestFindings}
-          hasConfirmedRequirements={confirmedCount > 0}
-          onRefresh={refreshWorkspace}
-        />
-      ) : null}
-    </div>
+        {activeTab === "analysis" ? (
+          <AnalysisPanel
+            applicationId={data.application.id}
+            runs={data.verificationRuns}
+            findings={data.latestFindings}
+            hasConfirmedRequirements={checklistSummary.totalConfirmed > 0}
+            onAnalysisComplete={refreshWorkspace}
+          />
+        ) : null}
+
+        {activeTab === "fixes" ? (
+          <SmartFixCenter
+            applicationId={data.application.id}
+            findings={data.latestFindings}
+            hasConfirmedRequirements={checklistSummary.totalConfirmed > 0}
+            onRefresh={refreshWorkspace}
+          />
+        ) : null}
+
+        {activeTab === "settings" ? (
+          <section className="space-y-5">
+            <div className="space-y-1">
+              <h1 className="text-2xl font-bold tracking-tight text-ink">
+                Workspace settings
+              </h1>
+              <p className="text-sm text-ink-muted">
+                Supported account and privacy controls for your active session.
+              </p>
+            </div>
+
+            <div className="grid gap-4 md:grid-cols-2">
+              <div className="space-y-2 rounded-xl border border-rule-strong bg-card p-5">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-sm font-bold text-ink">Account</h2>
+                  <StatusPill tone="ok">Verified session</StatusPill>
+                </div>
+                <p className="text-sm font-medium text-ink">{userLabel}</p>
+                {userEmail ? (
+                  <p className="font-mono text-xs text-ink-subtle">
+                    {userEmail}
+                  </p>
+                ) : null}
+              </div>
+
+              <div className="space-y-2 rounded-xl border border-rule-strong bg-card p-5">
+                <div className="flex items-center gap-2 text-sm font-bold text-ink">
+                  <ShieldCheck
+                    className="size-4 text-electric"
+                    aria-hidden="true"
+                  />
+                  <span>Storage &amp; privacy scope</span>
+                </div>
+                <p className="text-xs leading-relaxed text-ink-muted">
+                  Documents are stored in your private{" "}
+                  <code className="font-mono text-[11px] text-ink">
+                    application-documents
+                  </code>{" "}
+                  bucket with short-lived signed preview URLs. Deletion removes
+                  both the storage object and database record.
+                </p>
+              </div>
+            </div>
+          </section>
+        ) : null}
+      </div>
+    </WorkspaceShell>
   );
 }
