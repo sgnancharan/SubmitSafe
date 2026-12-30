@@ -3,16 +3,155 @@ import {
   buildAuthCallbackUrl,
   EMAIL_OTP_LENGTH,
   normalizeEmailOtpToken,
+  normalizePreviewRegistrationCode,
+  PREVIEW_REGISTRATION_CODE_LENGTH,
 } from "./auth-helpers";
 import { createClient } from "./client";
+import { getSupabasePublicEnv, type SupabasePublicEnv } from "./env";
 
-export { buildAuthCallbackUrl, EMAIL_OTP_LENGTH, normalizeEmailOtpToken };
+export {
+  buildAuthCallbackUrl,
+  EMAIL_OTP_LENGTH,
+  normalizeEmailOtpToken,
+  normalizePreviewRegistrationCode,
+  PREVIEW_REGISTRATION_CODE_LENGTH,
+};
 
 export interface AuthActionResult {
   ok: boolean;
   message?: string;
   requiresEmailConfirmation?: boolean;
   emailUnconfirmed?: boolean;
+  accountExists?: boolean;
+  accountCreated?: boolean;
+  fieldErrors?: Record<string, string>;
+}
+
+/**
+ * Registers a real Supabase Auth user through the temporary `preview-register`
+ * Edge Function (server-side code verification + Admin Auth API) and then signs
+ * in via `signInWithPassword` to establish a valid cookie-backed SSR session.
+ *
+ * Uses only browser-safe public Supabase config (`url` + `anonKey`).
+ */
+export async function registerWithPreviewCode(
+  params: {
+    fullName: string;
+    email: string;
+    password: string;
+    confirmPassword: string;
+    registrationCode: string;
+  },
+  options: {
+    client?: SupabaseClient;
+    fetchImpl?: typeof fetch;
+    publicEnv?: SupabasePublicEnv;
+  } = {},
+): Promise<AuthActionResult> {
+  const normalizedCode = normalizePreviewRegistrationCode(
+    params.registrationCode,
+  );
+  if (!normalizedCode) {
+    const message = `Registration code must be exactly ${PREVIEW_REGISTRATION_CODE_LENGTH} digits.`;
+    return {
+      ok: false,
+      message,
+      fieldErrors: { registrationCode: message },
+    };
+  }
+
+  const publicEnv = options.publicEnv ?? getSupabasePublicEnv();
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const endpoint = `${publicEnv.url.replace(/\/+$/, "")}/functions/v1/preview-register`;
+  const normalizedEmail = params.email.trim().toLowerCase();
+
+  let response: Response;
+  try {
+    response = await fetchImpl(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        apikey: publicEnv.anonKey,
+      },
+      body: JSON.stringify({
+        fullName: params.fullName.trim(),
+        email: normalizedEmail,
+        password: params.password,
+        confirmPassword: params.confirmPassword,
+        registrationCode: normalizedCode,
+      }),
+    });
+  } catch {
+    return {
+      ok: false,
+      message:
+        "A network error occurred while creating your account. Please try again.",
+    };
+  }
+
+  let payload: {
+    ok?: boolean;
+    error?: {
+      code?: string;
+      message?: string;
+      details?: { fields?: Record<string, string> };
+    };
+  } | null = null;
+
+  try {
+    payload = await response.json();
+  } catch {
+    payload = null;
+  }
+
+  if (!response.ok || !payload?.ok) {
+    const code = payload?.error?.code;
+    const message =
+      payload?.error?.message ??
+      "Unable to create your account right now. Please try again.";
+
+    if (code === "ACCOUNT_EXISTS" || response.status === 409) {
+      return { ok: false, message, accountExists: true };
+    }
+
+    if (code === "INVALID_REGISTRATION_CODE") {
+      return {
+        ok: false,
+        message,
+        fieldErrors: { registrationCode: message },
+      };
+    }
+
+    if (code === "VALIDATION_ERROR" && payload?.error?.details?.fields) {
+      return {
+        ok: false,
+        message,
+        fieldErrors: payload.error.details.fields,
+      };
+    }
+
+    return { ok: false, message };
+  }
+
+  const client = options.client ?? createClient();
+  const signInResult = await signInWithPassword(
+    {
+      email: normalizedEmail,
+      password: params.password,
+    },
+    client,
+  );
+
+  if (!signInResult.ok) {
+    return {
+      ok: false,
+      accountCreated: true,
+      message:
+        "Your account was created, but automatic sign-in failed. Please sign in with your email and password.",
+    };
+  }
+
+  return { ok: true, requiresEmailConfirmation: false };
 }
 
 export async function signUpWithPassword(
