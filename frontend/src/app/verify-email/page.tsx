@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
-import { AuthShell } from "@/components/auth/auth-shell";
+import { AuthPorcelainShell } from "@/components/marketing/auth-porcelain-shell";
 import { VerifyEmailForm } from "@/components/auth/verify-email-form";
 
 export const metadata: Metadata = {
@@ -11,7 +11,7 @@ export const metadata: Metadata = {
 
 export default function VerifyEmailPage() {
   return (
-    <AuthShell
+    <AuthPorcelainShell
       title="Verify your email address"
       description="Enter the 8-digit verification code from your confirmation email, or open the confirmation link."
       badge="8-digit OTP"
@@ -26,6 +26,6 @@ export default function VerifyEmailPage() {
       >
         <VerifyEmailForm />
       </Suspense>
-    </AuthShell>
+    </AuthPorcelainShell>
   );
 }

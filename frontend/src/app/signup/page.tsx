@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { AuthShell } from "@/components/auth/auth-shell";
+import { AuthPorcelainShell } from "@/components/marketing/auth-porcelain-shell";
 import { SignupForm } from "@/components/auth/signup-form";
 
 export const metadata: Metadata = {
@@ -10,13 +10,13 @@ export const metadata: Metadata = {
 
 export default function SignupPage() {
   return (
-    <AuthShell
+    <AuthPorcelainShell
       title="Create your SUBMITSAFE account"
       description="Start organizing and verifying your application documents with confidence."
-      badge="Email confirmation required"
-      footer="Your documents remain private in encrypted storage accessible only to your account."
+      badge="Email confirmation"
+      footer="Password requires at least 8 characters with letters and numbers. Documents remain in private storage where supported."
     >
       <SignupForm />
-    </AuthShell>
+    </AuthPorcelainShell>
   );
 }

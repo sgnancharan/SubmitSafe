@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Suspense } from "react";
-import { AuthShell } from "@/components/auth/auth-shell";
+import { AuthPorcelainShell } from "@/components/marketing/auth-porcelain-shell";
 import { FormStatusBanner } from "@/components/auth/form-feedback";
 import { ResetPasswordForm } from "@/components/auth/reset-password-form";
 import { Button } from "@/components/ui/button";
@@ -46,7 +46,7 @@ async function ResetPasswordGate() {
 
 export default function ResetPasswordPage() {
   return (
-    <AuthShell
+    <AuthPorcelainShell
       title="Choose a new password"
       description="Enter a strong new password with at least 8 characters, including letters and numbers."
       badge="Verified recovery"
@@ -60,6 +60,6 @@ export default function ResetPasswordPage() {
       >
         <ResetPasswordGate />
       </Suspense>
-    </AuthShell>
+    </AuthPorcelainShell>
   );
 }

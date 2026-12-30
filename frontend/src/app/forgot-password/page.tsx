@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { AuthShell } from "@/components/auth/auth-shell";
+import { AuthPorcelainShell } from "@/components/marketing/auth-porcelain-shell";
 import { ForgotPasswordForm } from "@/components/auth/forgot-password-form";
 
 export const metadata: Metadata = {
@@ -9,12 +9,12 @@ export const metadata: Metadata = {
 
 export default function ForgotPasswordPage() {
   return (
-    <AuthShell
+    <AuthPorcelainShell
       title="Reset your password"
       description="Enter the email address associated with your account and we’ll send a recovery link."
       badge="Password recovery"
     >
       <ForgotPasswordForm />
-    </AuthShell>
+    </AuthPorcelainShell>
   );
 }

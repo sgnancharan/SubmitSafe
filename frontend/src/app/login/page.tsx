@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
-import { AuthShell } from "@/components/auth/auth-shell";
+import { AuthPorcelainShell } from "@/components/marketing/auth-porcelain-shell";
 import { LoginForm } from "@/components/auth/login-form";
 
 export const metadata: Metadata = {
@@ -11,7 +11,7 @@ export const metadata: Metadata = {
 
 export default function LoginPage() {
   return (
-    <AuthShell
+    <AuthPorcelainShell
       title="Sign in to SUBMITSAFE"
       description="Access your application checklists, private document uploads, and readiness reviews."
       badge="PKCE Session"
@@ -26,6 +26,6 @@ export default function LoginPage() {
       >
         <LoginForm />
       </Suspense>
-    </AuthShell>
+    </AuthPorcelainShell>
   );
 }
