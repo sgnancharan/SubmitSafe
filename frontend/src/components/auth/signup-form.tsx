@@ -89,9 +89,8 @@ export function SignupForm() {
         role="note"
         className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200"
       >
-        Temporary preview demo access: registration uses a 6-digit preview
-        access code verified by the server. This does not verify email
-        ownership and is not enabled for production.
+        Temporary demo access: registration uses a 6-digit code verified by the
+        server. This does not verify email ownership.
       </div>
 
       <FormStatusBanner variant="error" message={formError} />
